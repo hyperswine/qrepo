@@ -1514,22 +1514,44 @@ dispatch root ["restore", rev, path, "--force"] = restore root rev path True.
 dispatch root ["ignore", rule] = ignore root rule.
 dispatch _ _ = usage Unit.
 
-# Main holds the POSIX advisory repository lock until process exit.  The
-# server checks the repository under the lock, then releases it and keeps
+# The POSIX advisory repository lock as a linear token: lock hands back a
+# Locked for the root, and only unlock consumes it, so every path that takes
+# the lock must release it or the program does not compile.  (A path that
+# fails the program owes nothing: exit releases the lock.)
+Locked 1 = Type (Locked String).
+Lock 1 = Type (Taken Locked | Refused String).
+lock root initFlag = case Qfs.begin root initFlag of
+    Err why -> Refused why
+  | Ok _ -> Taken (Locked root).
+unlock : Locked -> Unit.
+unlock held = Locked _ = held; Qfs.end Unit.
+locked root initFlag = case lock root initFlag of
+    Refused why -> Program.fail 1 why
+  | Taken held -> held.
+
+# The server checks the repository under the lock, then releases it and keeps
 # the root open: each request's worker takes the lock for itself.
-runServer root address port =
-  _ = need (Qfs.begin root 0);
+checkServed held = Locked root = held;
   _ = check (field "format" (parse (get root "config.json")) == J.Integer 2) "unsupported repository format";
-  _ = Qfs.end Unit;
+  Locked root.
+
+runServer root address port =
+  checked = checkServed (locked root 0);
+  _ = unlock checked;
   _ = listenOn root address (portOf port);
   0.
+
+# A command runs under the lock and releases it as the process ends.
+runLocked held args = Locked root = held;
+  _ = run root args;
+  Locked root.
 
 start root ["serve", port] = runServer root "127.0.0.1" port.
 start root ["serve", port, "--address", address] = runServer root address port.
 start root args =
   initFlag = case args of ["init"] -> 1 | "clone" :: _ -> 1 | _ -> 0;
-  _ = need (Qfs.begin root initFlag);
-  _ = run root args;
+  done = runLocked (locked root initFlag) args;
+  _ = unlock done;
   0.
 
 main = case Program.args Unit of
