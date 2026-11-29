@@ -10,7 +10,8 @@ open "build/QRepo Editor.app"
 
 Set `FPR` to choose the compiler. With no override, the build uses
 a sibling FP-RISC checkout, `deps/fprisc/fpr`, or `fpr` on PATH in that order.
-The app bundle includes the native ExtBase/POSIX editor process and the Base/POSIX
+Build on Apple Silicon with an FP-RISC compiler that supports `fpr build --embed`.
+The bundle contains the native ExtBase/POSIX editor library and the Base/POSIX
 `qr` executable.
 
 1. Select a format 2 repository with **Open Workspace**. To make a scratch
@@ -43,9 +44,11 @@ The app bundle includes the native ExtBase/POSIX editor process and the Base/POS
 
 `main.fpr` owns the model, updates, commands and `std/ui` tree. SwiftUI projects
 a small subset of `std/view` into native controls and implements the file pickers.
-The two processes exchange JSON lines over private pipes. Swift keeps pending
-text just long enough for responsive typing and sends revisioned edits to the
-FP-RISC model. Accepted unsaved edits are stored under the workspace's
+SwiftUI runs the linked FP-RISC library on a dedicated thread. In-memory
+callbacks carry the same JSON events and views. Swift keeps pending text just
+long enough for responsive typing and sends revisioned edits to FP-RISC.
+During normal app termination Swift queues the pending edit before closing
+the event stream and waits for FP-RISC to return. Accepted unsaved edits are stored under the workspace's
 `.qrepo` directory, outside the checkpointed tree. Saving clears the recovery
 copy. The prototype does not run background sync. The sidebar respects QRepo
 ignore rules.

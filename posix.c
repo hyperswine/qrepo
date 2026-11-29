@@ -373,9 +373,13 @@ static V endrepo(V unit){(void)unit;if(lockfd>=0){close(lockfd);lockfd=-1;}
 FPR_FN_CSTACK(fpr_g_Qfs_x2eend,endrepo,1);
 
 /* Long-lived clients release both descriptors after each operation. */
-static V closerepo(V unit) {
-  endrepo(unit);
+void qrepo_close(void) {
+  if (lockfd >= 0) { close(lockfd); lockfd = -1; }
   if (rootfd >= 0) { close(rootfd); rootfd = -1; }
+}
+static V closerepo(V unit) {
+  (void)unit;
+  qrepo_close();
   return V_UNIT;
 }
 FPR_FN_CSTACK(fpr_g_Qfs_x2eclose,closerepo,1);

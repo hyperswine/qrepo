@@ -440,15 +440,18 @@ event j = case text "event" j of
   | "invalid" -> Invalid (text "reason" j)
   | _ -> Invalid "Unknown editor event.".
 
+Host.next : Unit -> Result String String .
+Host.emit : String -> Unit .
+
 render m native =
   tree = view m;
   title = case tree of G.El _ attrs _ -> get "native-title" attrs | _ -> "";
-  Program.writeLine (J.render (J.JObj
+  Host.emit (J.render (J.JObj
     [("title", J.JStr title), ("root", J.JStr m.root), ("path", J.JStr m.path),
      ("revision", J.JNum m.revision), ("dirty", J.JBool (dirty m)),
      ("effect", J.JStr native), ("tree", project tree)])).
 
-step qr m = case Sys.readLine Unit of
+step qr m = case Host.next Unit of
     Err _ -> (False, m)
   | Ok line ->
       msg = case J.parse line of Ok j -> event j | Err _ -> Invalid "Invalid editor event.";

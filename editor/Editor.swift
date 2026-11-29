@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct Node: Decodable {
+struct Node: Decodable, Sendable {
     let tag: String
     let role: String
     let key: String
@@ -16,7 +16,7 @@ struct Node: Decodable {
     let value: String
     let children: [Child]
 
-    enum Child: Decodable {
+    enum Child: Decodable, Sendable {
         case text(String)
         case node(Node)
 
@@ -50,7 +50,7 @@ struct Node: Decodable {
     }
 }
 
-struct Frame: Decodable {
+struct Frame: Decodable, Sendable {
     let title: String
     let root: String
     let path: String
@@ -70,6 +70,72 @@ struct Event: Encodable {
     var argument: String? = nil
 }
 
+// Only the queue and EOF flag are shared. The callbacks and decoder run on
+// the FP-RISC worker, and published frames cross to the main actor by value.
+private final class EmbeddedTransport: @unchecked Sendable {
+    private let input = NSCondition()
+    private var events: [Data] = []
+    private var closed = false
+    private let onFrame: @Sendable (Frame) -> Void
+    private let onError: @Sendable (String) -> Void
+
+    init(onFrame: @escaping @Sendable (Frame) -> Void, onError: @escaping @Sendable (String) -> Void) {
+        self.onFrame = onFrame
+        self.onError = onError
+    }
+
+    func send(_ event: Data) {
+        input.lock()
+        defer { input.unlock() }
+        guard !closed else { return }
+        events.append(event)
+        input.signal()
+    }
+
+    func finish() {
+        input.lock()
+        closed = true
+        input.signal()
+        input.unlock()
+    }
+
+    private func next() -> Data? {
+        input.lock()
+        defer { input.unlock() }
+        while events.isEmpty && !closed { input.wait() }
+        return events.isEmpty ? nil : events.removeFirst()
+    }
+
+    func run(qr: String) -> Int32 {
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        return withExtendedLifetime(self) {
+            qr.withCString { qrPath in
+                qrepo_editor_run(qrPath, context, { context, bytes, size in
+                    let worker = Unmanaged<EmbeddedTransport>.fromOpaque(context!).takeUnretainedValue()
+                    guard let event = worker.next() else { return 0 }
+                    guard let allocation = malloc(event.count) else {
+                        worker.onError("Could not allocate the FP-RISC event buffer.")
+                        worker.finish()
+                        return 0
+                    }
+                    event.copyBytes(to: UnsafeMutableRawBufferPointer(start: allocation, count: event.count))
+                    bytes?.pointee = allocation.assumingMemoryBound(to: CChar.self)
+                    size?.pointee = event.count
+                    return 1
+                }, { context, bytes, size in
+                    let worker = Unmanaged<EmbeddedTransport>.fromOpaque(context!).takeUnretainedValue()
+                    do {
+                        worker.onFrame(try JSONDecoder().decode(Frame.self, from: Data(bytes: bytes!, count: size)))
+                    } catch {
+                        worker.onError("Cannot read the FP-RISC view: \(error.localizedDescription)")
+                        worker.finish()
+                    }
+                })
+            }
+        }
+    }
+}
+
 @MainActor
 final class EditorHost: ObservableObject {
     @Published private(set) var frame: Frame?
@@ -79,67 +145,53 @@ final class EditorHost: ObservableObject {
 
     private var sequence = 0
     private var scheduledEdit: Task<Void, Never>?
-    private var process: Process?
-    private var input: FileHandle?
-    private let writer = DispatchQueue(label: "qrepo.editor.pipe")
+    private var transport: EmbeddedTransport?
+    private var terminationReply: (() -> Void)?
     private let limit = 262144
 
     func start() {
-        guard process == nil, error == nil else { return }
-        guard let engine = Bundle.main.url(forAuxiliaryExecutable: "qrepo-editor-engine"),
-              let qr = Bundle.main.url(forAuxiliaryExecutable: "qr") else {
-            error = "The app bundle is missing its QRepo helpers."
+        guard transport == nil, error == nil else { return }
+        guard let qr = Bundle.main.url(forAuxiliaryExecutable: "qr") else {
+            error = "The app bundle is missing QRepo."
             return
         }
-
-        signal(SIGPIPE, SIG_IGN)
-        let child = Process()
-        let commands = Pipe()
-        let frames = Pipe()
-        let output = frames.fileHandleForReading
-        child.executableURL = engine
-        child.arguments = [qr.path]
-        child.standardInput = commands
-        child.standardOutput = frames
-        // stderr stays separate from the view protocol.
-        child.terminationHandler = { [weak self] process in
-            let code = process.terminationStatus
-            Task { @MainActor in self?.error = "The FP-RISC editor exited (status \(code))." }
-        }
-        do {
-            try child.run()
-            process = child
-            input = commands.fileHandleForWriting
-            Task.detached { [weak self] in
-                do {
-                    for try await line in output.bytes.lines {
-                        let frame = try JSONDecoder().decode(Frame.self, from: Data(line.utf8))
-                        await self?.receive(frame)
-                    }
-                } catch {
-                    await self?.report("Cannot read the FP-RISC view: \(error.localizedDescription)")
+        let engine = EmbeddedTransport(onFrame: { [weak self] frame in
+            DispatchQueue.main.async { self?.receive(frame) }
+        }, onError: { [weak self] message in
+            DispatchQueue.main.async { self?.report(message) }
+        })
+        transport = engine
+        Thread.detachNewThread { [weak self] in
+            let status = engine.run(qr: qr.path)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.transport = nil
+                if let reply = self.terminationReply {
+                    self.terminationReply = nil
+                    reply()
+                } else if self.error == nil {
+                    self.report("The FP-RISC editor stopped (status \(status)).")
                 }
             }
-        } catch {
-            report("Cannot start the FP-RISC editor: \(error.localizedDescription)")
         }
+    }
+
+    func stopForTermination(_ reply: @escaping () -> Void) -> Bool {
+        guard let transport else { return false }
+        guard terminationReply == nil else { return true }
+        terminationReply = reply
+        scheduledEdit?.cancel()
+        if let pending { send(pending) }
+        transport.finish()
+        return true
     }
 
     private func report(_ message: String) { error = message }
 
     private func send(_ event: Event) {
-        guard let input, error == nil else { return }
+        guard let transport, error == nil else { return }
         do {
-            var bytes = try JSONEncoder().encode(event)
-            bytes.append(10)
-            let packet = bytes
-            writer.async { [weak self] in
-                do {
-                    try input.write(contentsOf: packet)
-                } catch {
-                    Task { @MainActor in self?.report("Cannot send input to FP-RISC: \(error.localizedDescription)") }
-                }
-            }
+            transport.send(try JSONEncoder().encode(event))
         } catch {
             report(error.localizedDescription)
         }
@@ -369,9 +421,24 @@ struct MarkdownPreview: View {
     }
 }
 
+@MainActor
+final class EditorLifecycle: NSObject, NSApplicationDelegate {
+    weak var host: EditorHost?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if host?.stopForTermination({ sender.reply(toApplicationShouldTerminate: true) }) == true {
+            return .terminateLater
+        }
+        return .terminateNow
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
 @main
 struct QRepoEditor: App {
     @StateObject private var host = EditorHost()
+    @NSApplicationDelegateAdaptor(EditorLifecycle.self) private var lifecycle
 
     var body: some Scene {
         Window("QRepo Editor", id: "editor") {
@@ -387,7 +454,10 @@ struct QRepoEditor: App {
                 }
             }
             .frame(minWidth: 900, minHeight: 460)
-            .task { host.start() }
+            .task {
+                lifecycle.host = host
+                host.start()
+            }
         }
         .defaultSize(width: 1180, height: 690)
         .commands {
