@@ -8,6 +8,9 @@ final class EditorHost: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var pending: Event?
     @Published private(set) var searchText = ""
+    @Published private(set) var syncing = false
+    @Published private(set) var resolvingMerge = false
+    var busy: Bool { syncing || resolvingMerge }
 
     private var sequence = 0
     private var scheduledEdit: Task<Void, Never>?
@@ -21,7 +24,7 @@ final class EditorHost: ObservableObject {
             error = "The app bundle is missing QRepo."
             return
         }
-        let engine = EmbeddedTransport(onFrame: { [weak self] frame in
+        let engine = EmbeddedTransport(onFrame: { [weak self] (frame: Frame) in
             DispatchQueue.main.async { self?.receive(frame) }
         }, onError: { [weak self] message in
             DispatchQueue.main.async { self?.report(message) }
@@ -64,15 +67,46 @@ final class EditorHost: ObservableObject {
     }
 
     private func receive(_ frame: Frame) {
-        if self.frame?.root != frame.root { searchText = "" }
+        if self.frame?.root != frame.root || self.frame?.remote != frame.remote { searchText = "" }
         if let pending, pending.path != frame.path || (pending.revision ?? 0) <= frame.revision {
             self.pending = nil
         }
         self.frame = frame
         switch frame.effect {
+        case "syncFinished": syncing = false
+        case "mergeActionFinished": resolvingMerge = false
         case "pickWorkspace": choose(folder: true, root: frame.root)
         case "pickFile": choose(folder: false, root: frame.root)
+        case "pickRemote": chooseRemote(frame.remote)
+        case "confirmRemoteRefresh": confirmRemoteRefresh()
         default: break
+        }
+    }
+
+    private func chooseRemote(_ current: String?) {
+        let alert = NSAlert()
+        alert.messageText = "Connect to QRepo Server"
+        alert.informativeText = "Enter the address of a local qr serve instance."
+        let address = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        address.placeholderString = "http://127.0.0.1:2005"
+        address.stringValue = current ?? ""
+        alert.accessoryView = address
+        alert.window.initialFirstResponder = address
+        alert.addButton(withTitle: "Connect")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            send(Event(event: "remote", argument: address.stringValue))
+        }
+    }
+
+    private func confirmRemoteRefresh() {
+        let alert = NSAlert()
+        alert.messageText = "Discard the Unsaved Draft?"
+        alert.informativeText = "Refresh opens the latest server version. Cancel to keep or copy your draft."
+        alert.addButton(withTitle: "Keep Draft")
+        alert.addButton(withTitle: "Discard and Refresh")
+        if alert.runModal() == .alertSecondButtonReturn {
+            send(Event(event: "confirmRemoteRefresh"))
         }
     }
 
@@ -103,7 +137,7 @@ final class EditorHost: ObservableObject {
     }
 
     func edit(_ text: String, path: String) {
-        guard error == nil, frame?.path == path, pending?.text != text else { return }
+        guard !busy, error == nil, frame?.path == path, pending?.text != text else { return }
         guard text.utf8.count <= limit, !text.utf8.contains(0) else {
             send(Event(event: "invalid", reason: "Use UTF-8 Markdown up to 256 KiB."))
             return
@@ -125,165 +159,47 @@ final class EditorHost: ObservableObject {
     }
 
     func search(_ text: String, action: String) {
+        guard !busy else { return }
         searchText = text
         send(Event(event: action, argument: text))
     }
 
+    var interactions: NativeInteractions {
+        NativeInteractions(
+            activate: { [self] node in
+                action(node.action, argument: node.argument.isEmpty ? nil : node.argument)
+            },
+            enabled: { [self] node in
+                guard !busy, error == nil else { return false }
+                if pending == nil || node.tag != "button" { return node.enabled }
+                // Typing is visible before the FP-RISC frame that acknowledges it.
+                return node.action == "save" || (node.enabled &&
+                    ["preview", "workingDraft", "refresh", "toggleDiff", "filterHistory", "moreHistory"].contains(node.action))
+            },
+            label: { [self] node in node.action == "confirmSync" && syncing ? "Syncing…" : node.text },
+            text: { [self] node in
+                if node.role == "search" { return searchText }
+                return pending?.path == node.key ? pending?.text ?? node.value : node.value
+            },
+            write: { [self] node, text in
+                if node.role == "search" { search(text, action: node.action) }
+                else { edit(text, path: node.key) }
+            }
+        )
+    }
+
     func action(_ name: String, argument: String? = nil) {
+        guard !busy, transport != nil, error == nil else { return }
+        if name == "sync" || name == "confirmSync" {
+            guard pending == nil, frame?.dirty == false else { return }
+            syncing = true
+        } else if ["resolveOurs", "resolveTheirs", "resolveBoth", "commitMerge"].contains(name) {
+            guard pending == nil, frame?.dirty == false else { return }
+            resolvingMerge = true
+        }
         scheduledEdit?.cancel()
         if let pending { send(pending) }
         send(Event(event: name, argument: argument))
-    }
-}
-
-struct NativeNode: View {
-    let node: Node
-    @ObservedObject var host: EditorHost
-
-    var body: some View {
-        switch (node.role, node.tag) {
-        case ("column", _):
-            VStack(alignment: .leading, spacing: CGFloat(node.spacing)) { children }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(CGFloat(node.padding))
-        case ("document", _):
-            VStack(alignment: .leading, spacing: CGFloat(node.spacing)) { children }
-                .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        case ("preview", _):
-            VStack(alignment: .leading, spacing: CGFloat(node.spacing)) { children }
-                .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        case ("heading", _):
-            Text(node.text).font(.headline).accessibilityAddTraits(.isHeader)
-        case ("panel", _):
-            VStack(alignment: .leading, spacing: CGFloat(node.spacing)) { children }
-                .frame(minWidth: CGFloat(node.width) - 35, idealWidth: CGFloat(node.width),
-                       maxWidth: CGFloat(node.width) + 100, maxHeight: .infinity, alignment: .topLeading)
-                .padding(.horizontal, 5)
-        case ("scroll", _):
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) { children }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        case ("item", _):
-            Button { host.action(node.action, argument: node.argument) } label: {
-                Text(node.text)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(5)
-                    .background(node.selected ? Color.accentColor.opacity(0.17) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 4))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(node.text)
-            .accessibilityAddTraits(node.selected ? .isSelected : [])
-            .disabled(host.error != nil || !buttonEnabled)
-        case ("row", _):
-            HStack(spacing: CGFloat(node.spacing)) { children }
-        case ("split", _):
-            HSplitView {
-                ForEach(node.items) { item in
-                    NativeNode(node: item.node, host: host)
-                        .frame(minHeight: 320, maxHeight: .infinity, alignment: .topLeading)
-                }
-            }
-            .frame(minHeight: 320, maxHeight: .infinity)
-        case ("search", _):
-            TextField("Find files", text: Binding(
-                get: { host.searchText },
-                set: { host.search($0, action: node.action) }
-            ))
-            .disabled(!node.enabled || host.error != nil)
-        case ("diff", _):
-            ScrollView([.horizontal, .vertical]) {
-                LazyVStack(alignment: .leading, spacing: 1) {
-                    ForEach(Array(node.text.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
-                        Text(verbatim: line)
-                            .foregroundStyle(line.hasPrefix("+ ") ? Color.green :
-                                             line.hasPrefix("- ") ? Color.red : Color.primary)
-                    }
-                }
-                .font(.system(.callout, design: .monospaced))
-                .padding(8)
-                .textSelection(.enabled)
-            }
-            .accessibilityLabel("Checkpoint line diff")
-        case ("markdown", _):
-            MarkdownPreview(source: node.text)
-                .frame(minWidth: 220)
-                .accessibilityLabel("Markdown preview")
-        case (_, "button"):
-            Button(node.text) { host.action(node.action) }
-                .disabled(host.error != nil || !buttonEnabled)
-        case (_, "textarea"):
-            TextEditor(text: Binding(
-                get: { host.pending?.path == node.key ? host.pending?.text ?? node.value : node.value },
-                set: { host.edit($0, path: node.key) }
-            ))
-            .font(.system(.body, design: .monospaced))
-            .disabled(host.error != nil || !node.enabled)
-            .frame(minWidth: 240, minHeight: 220)
-            .accessibilityLabel("Markdown source")
-        default:
-            Text(node.text).textSelection(.enabled)
-        }
-    }
-
-    private var buttonEnabled: Bool {
-        guard host.pending != nil else { return node.enabled }
-        // A local edit is visible before the frame that acknowledges it.
-        return node.action == "save" || (node.enabled && ["preview", "workingDraft", "refresh", "toggleDiff", "filterHistory", "moreHistory"].contains(node.action))
-    }
-
-    private var children: some View {
-        ForEach(node.items) { item in
-            NativeNode(node: item.node, host: host)
-        }
-    }
-}
-
-struct MarkdownPreview: View {
-    let source: String
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    if line.code {
-                        Text(line.text).font(.system(.body, design: .monospaced))
-                    } else if line.text.isEmpty {
-                        Spacer().frame(height: 5)
-                    } else {
-                        Text(inline(line.text))
-                            .font(line.level == 1 ? .title : line.level == 2 ? .title2 : line.level > 2 ? .headline : .body)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .textSelection(.enabled)
-        }
-    }
-
-    private func inline(_ value: String) -> AttributedString {
-        (try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(value)
-    }
-
-    private var lines: [(text: String, level: Int, code: Bool)] {
-        var fenced = false
-        return source.components(separatedBy: .newlines).compactMap { line in
-            if line.hasPrefix("```") { fenced.toggle(); return nil }
-            if fenced { return (line, 0, true) }
-            let level = line.prefix(while: { $0 == "#" }).count
-            if (1...6).contains(level), line.dropFirst(level).first == " " {
-                return (String(line.dropFirst(level + 1)), level, false)
-            }
-            if line.hasPrefix("- ") || line.hasPrefix("* ") {
-                return ("• " + line.dropFirst(2), 0, false)
-            }
-            return (line, 0, false)
-        }
     }
 }
 
@@ -292,6 +208,15 @@ final class EditorLifecycle: NSObject, NSApplicationDelegate {
     weak var host: EditorHost?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let host, host.frame?.remote?.isEmpty == false,
+           host.frame?.dirty == true || host.pending != nil {
+            let alert = NSAlert()
+            alert.messageText = "Quit With an Unsaved Server Draft?"
+            alert.informativeText = "Keep editing to publish or copy your draft before quitting."
+            alert.addButton(withTitle: "Keep Editing")
+            alert.addButton(withTitle: "Quit")
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        }
         if host?.stopForTermination({ sender.reply(toApplicationShouldTerminate: true) }) == true {
             return .terminateLater
         }
@@ -310,7 +235,7 @@ struct QRepoEditor: App {
         Window("QRepo Editor", id: "editor") {
             VStack(alignment: .leading, spacing: 0) {
                 if let frame = host.frame {
-                    NativeNode(node: frame.tree, host: host)
+                    NativeNode(node: frame.tree, interactions: host.interactions)
                         .navigationTitle(frame.title)
                 } else if host.error == nil {
                     ProgressView("Starting QRepo Editor…").padding()
@@ -330,7 +255,7 @@ struct QRepoEditor: App {
             CommandGroup(replacing: .saveItem) {
                 Button("Save") { host.action("save") }
                     .keyboardShortcut("s", modifiers: .command)
-                    .disabled(host.error != nil || (host.frame?.dirty != true && host.pending == nil))
+                    .disabled(host.busy || host.error != nil || (host.frame?.dirty != true && host.pending == nil))
             }
         }
     }

@@ -1,0 +1,54 @@
+# Serialize the native subset of std/view for the SwiftUI renderer.
+G = use "std/view".
+J = use "std/jsondoc".
+L = use "std/list".
+S = use "std/string".
+
+get key attrs = case attrs of
+    Nil -> ""
+  | G.Att name value :: rest -> if key == name then value else get key rest
+  | _ :: rest -> get key rest.
+
+
+declarations attrs = L.concat (L.map (fn a -> case a of
+    G.Utilities us -> L.concat (L.map (fn u -> case u of G.Base ds -> ds | _ -> Nil) us)
+  | _ -> Nil) attrs).
+
+layout ds spacing padding = case ds of
+    Nil -> (spacing, padding)
+  | G.Gap (G.Px n) :: rest -> layout rest n padding
+  | G.Padding (G.Px n) :: rest -> layout rest spacing n
+  | _ :: rest -> layout rest spacing padding.
+
+# All Swift hosts use the same JSON node fields, including when the source
+# tree is independent of std/view.
+WireNode = { tag : String, role : String, key : String, action : String, argument : String,
+             enabled : Bool, selected : Bool, width : Int, spacing : Int, padding : Int,
+             value : String, placeholder : String }.
+wireDefaults : WireNode .
+wireDefaults = { tag = "div", role = "", key = "", action = "", argument = "", enabled = True,
+                 selected = False, width = 0, spacing = 0, padding = 0, value = "", placeholder = "" }.
+
+wireNode : WireNode -> List J.Json -> J.Json .
+wireNode n kids =
+  J.JObj [("tag", J.JStr n.tag), ("role", J.JStr n.role), ("key", J.JStr n.key),
+          ("action", J.JStr n.action), ("enabled", J.JBool n.enabled), ("argument", J.JStr n.argument),
+          ("selected", J.JBool n.selected), ("width", J.JNum n.width), ("spacing", J.JNum n.spacing),
+          ("padding", J.JNum n.padding), ("value", J.JStr n.value),
+          ("placeholder", if n.placeholder == "" then J.JNull else J.JStr n.placeholder),
+          ("children", J.JArr kids)].
+
+node tag attrs kids =
+  (spacing, padding) = layout (declarations attrs) 0 0;
+  wireNode { wireDefaults | tag = tag, role = get "native-role" attrs, key = get "data-lv-key" attrs,
+    action = get "native-action" attrs, enabled = get "native-enabled" attrs != "false",
+    argument = get "native-argument" attrs, selected = get "native-selected" attrs == "true",
+    width = (case S.toInt (get "native-width" attrs) of Ok n -> n | Err _ -> 0),
+    spacing = spacing, padding = padding, value = get "native-value" attrs, placeholder = get "placeholder" attrs } kids.
+
+project n = case n of
+    G.El tag attrs kids -> node tag attrs (L.map project kids)
+  | G.Inp attrs -> node "input" attrs Nil
+  | G.Txt s -> J.JStr s
+  | G.Dyn s -> J.JStr s
+  | _ -> J.JNull.

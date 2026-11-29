@@ -31,5 +31,7 @@ jobs:
         run: ./fetch-fprisc.sh
       - name: Build the linked editor
         run: ./editor/build.sh
-      - name: Smoke-test save, checkpoint, and recovery
+      - name: Smoke-test editor and workspace workflows
         run: ./editor/test.sh
+      - name: Build and smoke-test the reusable SwiftUI host with the counter
+        run: ./swiftui/example/build.sh

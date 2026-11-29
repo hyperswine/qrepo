@@ -21,6 +21,7 @@ R = use "std/result".
 Ord = use "std/order".
 
 # Qfs.sha256 and output moved here.
+Qfs.isUtf8 : String -> Bool .
 Qfs.sha256 : String -> String .
 Qfs.output : String -> Result Unit String .
 Qfs.rmdir : String -> Result Unit String .
@@ -261,16 +262,40 @@ syncState root =
   else if isAncestor root local remote then "behind"
   else "diverged".
 
-statusJson root =
-  old = snapshot root (head root);
-  seen = walkAll root;
-  now = seen |> files |> tree;
+statusObject root old now seen =
   paths = changes old now;
-  print (encode (obj [
+  obj [
     ("head", J.Text (head root)), ("device", J.Text (device root)), ("sync", J.Text (syncState root)),
     ("conflicts", J.Boolean (exists (meta root "conflicts.json"))),
     ("changes", J.Sequence (L.map (fileChange root old now) paths)),
-    ("skipped", J.Sequence (L.map J.Text (skips seen)))])).
+    ("skipped", J.Sequence (L.map J.Text (skips seen)))].
+
+statusJson root =
+  old = snapshot root (head root);
+  seen = walkAll root;
+  print (encode (statusObject root old (tree (files seen)) seen)).
+
+# Bind the review to the exact file identities, local/observed remote heads,
+# destination, and conflict record. No network request is made by the preview.
+syncPlanToken root now =
+  metadata = L.map (readPathOr "") (L.map (meta root) ["HEAD", "REMOTE_HEAD", "remote.json", "conflicts.json"]);
+  sha (encode (J.Sequence (now :: L.map J.Text metadata))).
+
+syncPlan root =
+  local = head root;
+  remote = readPathOr "" (meta root "REMOTE_HEAD") |> S.trim;
+  configured = exists (meta root "remote.json");
+  old = snapshot root local;
+  seen = walkAll root;
+  now = tree (files seen);
+  outgoing = if not configured or local == "" or local == remote then []
+    else newCommits root local (if remote == "" then [] else [remote]);
+  print (encode (obj [
+    ("token", J.Text (syncPlanToken root now)),
+    ("remoteKnown", J.Boolean (configured and exists (meta root "REMOTE_HEAD"))),
+    ("remoteHead", J.Text remote),
+    ("status", statusObject root old now seen),
+    ("outgoing", J.Sequence (L.map (fn id -> historyEntry id (record root id)) (L.reverse outgoing)))])).
 
 init : String -> Unit .
 # A new repository starts with default.qrepoignore (in this source tree) as
@@ -334,6 +359,9 @@ makeCommit root message commitParents allowSame =
   fs = scan root;
   state = tree fs;
   _ = check (allowSame or parent == "" or not (L.isEmpty (changes old state))) "nothing changed";
+  publishCommit root message commitParents fs state.
+
+publishCommit root message commitParents fs state =
   _ = each (fn item -> (p, k) = item; storeFile root p k) fs;
   id = writeCommit root state commitParents message;
   _ = put root "HEAD" id;
@@ -776,6 +804,95 @@ rpcOp root "push" request inPath objects =
       (response [("head", J.Text target)], []).
 rpcOp _ _ _ _ _ = (refusal "unknown operation", []).
 
+# Direct workspace requests read and write the published tree. They share
+# the repository lock with the replication protocol and never use checkout
+# files as input. A compare-and-write publishes exactly one new checkpoint.
+workspaceRoute = "/qrepo/workspace/v1".
+workspaceBodyLimit = 2097152.
+workspaceTextLimit = 262144.
+
+workspaceResult code fields =
+  (code, obj (("version", J.Integer 1) :: fields)).
+workspaceOk fields = workspaceResult 200 (("ok", J.Boolean True) :: fields).
+workspaceErr code message = workspaceResult code [("ok", J.Boolean False), ("error", J.Text message)].
+
+workspaceWorker root inPath outPath =
+  (code, answer) = case J.parse (readPath inPath) of
+      Err _ -> workspaceErr 400 "expected a JSON request"
+    | Ok request -> if field "version" request != J.Integer 1 then workspaceErr 400 "expected workspace API version 1"
+        else (case field "op" request of
+          J.Text op -> workspaceRequest root (head root) op request
+        | _ -> workspaceErr 400 "expected a workspace operation");
+  _ = writePath outPath (encode answer);
+  print (str code).
+
+workspaceRevision root tip rev =
+  rev == tip or (tip != "" and isCommit root rev and isAncestor root rev tip).
+
+workspaceRequest root tip "write" request = workspaceWrite root tip request.
+workspaceRequest root tip op request =
+  case field "revision" request of
+      J.Null -> workspaceRead root tip op request
+    | J.Text rev -> if workspaceRevision root tip rev then workspaceRead root rev op request
+                    else workspaceErr 404 "revision is not in published history"
+    | _ -> workspaceErr 400 "revision must be a checkpoint ID".
+
+workspacePath path = validPath path and Qfs.isUtf8 path.
+
+workspaceRead root rev "files" _ =
+  paths = L.map (fn item -> (path, _) = item; J.Text path) (pairs (snapshot root rev));
+  workspaceOk [("revision", J.Text rev), ("paths", J.Sequence paths)].
+workspaceRead root rev "history" request =
+  case field "cursor" request of
+      J.Null -> workspaceHistory root rev rev
+    | J.Text cursor -> if cursor != "" and workspaceRevision root rev cursor
+        then workspaceHistory root rev cursor else workspaceErr 404 "history cursor is not in this revision"
+    | _ -> workspaceErr 400 "cursor must be a checkpoint ID".
+workspaceRead root rev "file" request =
+  path = case field "path" request of J.Text p -> p | _ -> "";
+  if not (workspacePath path) then workspaceErr 400 "invalid workspace path"
+  else (case field path (snapshot root rev) of
+      J.Text id ->
+        n = need (Qfs.size (objectPath root id)) - 5;
+        if n > workspaceTextLimit then workspaceErr 413 "file exceeds the workspace text limit"
+        else
+          body = load root "blob" id;
+          if Qfs.isUtf8 body then workspaceOk [("revision", J.Text rev), ("path", J.Text path), ("text", J.Text body)]
+          else workspaceErr 422 "file is not UTF-8 text"
+    | _ -> workspaceErr 404 "file is not present at this revision").
+workspaceRead _ _ _ _ = workspaceErr 400 "unknown workspace operation".
+
+workspaceHistory root rev cursor =
+  (entries, next) = pageGo root "" cursor 30 200 [];
+  workspaceOk [("revision", J.Text rev), ("entries", J.Sequence entries), ("next", orNull next)].
+
+workspaceWrite root tip request =
+  case (field "expected" request, field "path" request, field "text" request, field "message" request) of
+      (J.Text expected, J.Text path, J.Text body, J.Text message) ->
+        if expected != tip then workspaceResult 412 [("ok", J.Boolean False),
+            ("error", J.Text "published revision changed"), ("revision", J.Text tip)]
+        else if not (workspacePath path) or message == "" or not (Qfs.isUtf8 message) then workspaceErr 400 "valid path and checkpoint message required"
+        else if strlen body > workspaceTextLimit then workspaceErr 413 "file exceeds the workspace text limit"
+        else if not (Qfs.isUtf8 body) then workspaceErr 422 "file is not UTF-8 text"
+        else publishWorkspaceFile root tip path body message
+    | _ -> workspaceErr 400 "write requires expected revision, path, text, and message".
+
+publishWorkspaceFile root tip path body message =
+  old = snapshot root tip;
+  id = identity "blob" body;
+  others = L.filter (fn item -> key item != path) (pairs old);
+  state = obj ((path, J.Text id) :: others);
+  collides = L.any (fn item -> other = key item;
+    S.startsWith (path + "/") other or S.startsWith (other + "/") path) others;
+  if collides then workspaceErr 409 "file and directory paths collide"
+  else if field path old == J.Text id then workspaceOk [("revision", J.Text tip), ("path", J.Text path)]
+  else
+    _ = validateState state;
+    _ = save root "blob" body id;
+    next = writeCommit root state (if tip == "" then [] else [tip]) message;
+    _ = put root "HEAD" next;
+    workspaceOk [("revision", J.Text next), ("path", J.Text path)].
+
 # ---- The server: HTTP/1.1, one request at a time -----------------------------
 # It listens where it is told, 127.0.0.1 unless --address says otherwise.
 # Anything but loopback needs a token (qr serve-token): a bearer token,
@@ -866,18 +983,20 @@ handle exe root token conn headText rest n = case S.split "\r\n" headText of
     [] -> reply conn 400 "a request line was expected"
   | first :: headers -> (case S.split " " first of
       [method, target, _] ->
-        if target != "/qrepo" then reply conn 404 "not found: QRepo answers POST /qrepo"
-        else if method != "POST" then reply conn 405 "QRepo answers POST /qrepo"
+        direct = target == workspaceRoute;
+        if target != "/qrepo" and not direct then reply conn 404 "not found: QRepo answers POST /qrepo"
+        else if method != "POST" then reply conn 405 "QRepo accepts POST on this endpoint"
         else if token != "" and not (authorized token (headerOf "authorization" headers)) then reply conn 401 "a valid token is required"
         else if headerOf "transfer-encoding" headers != "" then reply conn 411 "a Content-Length is required"
         else (case S.toInt (headerOf "content-length" headers) of
             Err _ -> reply conn 411 "a Content-Length is required"
           | Ok len ->
               if len < strlen rest then reply conn 400 "more body than Content-Length says"
-              else exchange exe root conn rest len n)
+              else if direct and len > workspaceBodyLimit then reply conn 413 "workspace request exceeds the body limit"
+              else exchange exe root conn rest len n direct)
     | _ -> reply conn 400 "a request line was expected").
 
-exchange exe root conn rest len n =
+exchange exe root conn rest len n direct =
   tag = "{n}-" + need (Qfs.random 4);
   inPath = serveDir root + "/in-" + tag;
   outPath = serveDir root + "/out-" + tag;
@@ -886,18 +1005,22 @@ exchange exe root conn rest len n =
   got = receiveBody conn inPath (len - strlen rest);
   _ = if got == 2 then reply conn 507 "the server could not store the request"
       else if got != 0 then Unit
-      else runWorker exe root conn inPath outPath n;
+      else runWorker exe root conn inPath outPath n direct;
   _ = removeIf inPath;
   removeIf outPath.
 
-runWorker exe root conn inPath outPath n =
+runWorker exe root conn inPath outPath n direct =
   _ = serveState root "running the worker for request {n}";
-  case Proc.spawn (Proc.describe [exe, "--root", root, "__rpc", inPath, outPath]) of
+  worker = if direct then "__workspace" else "__rpc";
+  case Proc.spawn (Proc.describe [exe, "--root", root, worker, inPath, outPath]) of
       Err why -> reply conn 500 ("the worker did not start: " + why)
     | Ok done ->
         _ = serveState root "replying to request {n}";
-        if done.status == 0 then sendFile conn outPath
-        else reply conn 500 (if done.err == "" then "the request failed" else S.trim done.err).
+        if done.status != 0 then reply conn 500 (if done.err == "" then "the request failed" else S.trim done.err)
+        else if not direct then sendFile conn outPath 200 "application/octet-stream"
+        else (case S.toInt (S.trim done.out) of
+            Ok code -> sendFile conn outPath code "application/json; charset=utf-8"
+          | Err _ -> reply conn 500 "the workspace worker returned an invalid status").
 
 # the rest of a body into its spool file, a piece at a time, each piece in an
 # arena of its own: 0 done, 1 the peer stalled or went, 2 the store failed
@@ -911,10 +1034,10 @@ receiveBody conn path remaining =
     else if got < 0 then 2
     else receiveBody conn path (remaining - got).
 
-sendFile conn path = case Qfs.size path of
+sendFile conn path code contentType = case Qfs.size path of
     Err why -> reply conn 500 why
   | Ok size ->
-      _ = ST.write "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n" conn;
+      _ = ST.write "HTTP/1.1 {code} {reasonOf code}\r\nContent-Type: {contentType}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n" conn;
       sendFrom conn path 0 size.
 
 sendChunk conn path at k =
@@ -929,11 +1052,16 @@ sendFrom conn path at rem =
   else if sendChunk conn path at 65536 then sendFrom conn path (at + 65536) (rem - 65536)
   else Unit.
 
+reasonOf 200 = "OK".
 reasonOf 400 = "Bad Request".
 reasonOf 401 = "Unauthorized".
 reasonOf 404 = "Not Found".
 reasonOf 405 = "Method Not Allowed".
 reasonOf 411 = "Length Required".
+reasonOf 409 = "Conflict".
+reasonOf 412 = "Precondition Failed".
+reasonOf 413 = "Content Too Large".
+reasonOf 422 = "Unprocessable Content".
 reasonOf 431 = "Request Header Fields Too Large".
 reasonOf 507 = "Insufficient Storage".
 reasonOf _   = "Internal Server Error".
@@ -1271,6 +1399,12 @@ commitMerge root message =
 conflictRecord root = get root "conflicts.json" |> parse.
 conflictedPaths rec = field "files" rec |> seqValues |> L.map (fn c -> text (field "path" c)).
 
+expectConflict root local remote =
+  _ = check (exists (meta root "conflicts.json")) "the recorded merge conflict is gone; refresh the workspace";
+  rec = conflictRecord root;
+  check (text (field "local" rec) == local and text (field "remote" rec) == remote and head root == local)
+    "the merge conflict changed; refresh the workspace".
+
 finishMerge root message =
   _ = check (message != "") "commit message required";
   rec = conflictRecord root;
@@ -1363,17 +1497,21 @@ autoMessage root old now paths =
 orNull "" = J.Null.
 orNull t  = J.Text t.
 
-syncRepo root json =
-  pending = exists (meta root "conflicts.json");
-  old = snapshot root (head root);
-  paths = changes old (tree (scan root));
-  if pending and not (L.isEmpty paths) then
+syncRepo root json = syncReviewed root json "".
+
+syncReviewed root json plan =
+  pend = exists (meta root "conflicts.json");
+  local = head root;
+  old = snapshot root local;
+  fs = scan root;
+  now = tree fs;
+  _ = check (plan == "" or plan == syncPlanToken root now) "workspace changed since the sync preview; review it again";
+  paths = changes old now;
+  if pend and not (L.isEmpty paths) then
     syncReport root json "conflict" "" "" "" (seqValues (field "files" (conflictRecord root)))
   else
     committed = if L.isEmpty paths then ""
-                else
-                  now = scan root |> tree;
-                  makeCommit root (autoMessage root old now paths) (if head root == "" then [] else [head root]) False;
+                else publishCommit root (autoMessage root old now paths) (if local == "" then [] else [local]) fs now;
     if not (exists (meta root "remote.json")) then syncReport root json "local" committed "" "" []
     else syncRound root json committed 2.
 
@@ -1493,7 +1631,7 @@ gc root =
   _ = put root "verified" keptMarks;
   print "removed {L.length dead} unreachable objects ({bytes} bytes); kept {M.size live}".
 
-commands = "init|files --json|status [--json]|commit MESSAGE|history [--json]|history --page CURSOR PATH|diff|tag NAME|show REV PATH [--max-bytes N]|restore REV PATH [--force]|ignore PATTERN|gc|config [device NAME|merge-rules on|off]|sync [--json]|blame PATH [--json]|conflicts [--json]|resolve PATH ours|theirs|both|merge-json BASE LEFT RIGHT|serve PORT [--address ADDRESS]|serve-token|clone REMOTE [--token-stdin]|remote REMOTE [--token-stdin]|fetch|pull|push|commit-merge MESSAGE|recover".
+commands = "init|files --json|status [--json]|commit MESSAGE|history [--json]|history --page CURSOR PATH|diff|tag NAME|show REV PATH [--max-bytes N]|restore REV PATH [--force]|ignore PATTERN|gc|config [device NAME|merge-rules on|off]|sync-plan --json|sync [--json [--require-remote [--expect-plan TOKEN]]]|blame PATH [--json]|conflicts [--json]|resolve PATH ours|theirs|both|merge-json BASE LEFT RIGHT|serve PORT [--address ADDRESS]|serve-token|clone REMOTE [--token-stdin]|remote REMOTE [--token-stdin]|fetch|pull|push|commit-merge MESSAGE|recover".
 usage _ = Program.fail 2 ("usage: qr [--root DIRECTORY] " + commands).
 
 run : String -> List String -> Unit .
@@ -1508,12 +1646,16 @@ run root args =
 
 dispatch root ["merge-json", base, left, right] = Merge.merge (parse (readPath base)) (parse (readPath left)) (parse (readPath right)) |> need |> J.render |> print.
 dispatch root ["__rpc", inPath, outPath] = rpc root inPath outPath.
+dispatch root ["__workspace", inPath, outPath] = workspaceWorker root inPath outPath.
 dispatch root ["remote", remote] = configureRemote root (urlOf remote) False.
 dispatch root ["remote", remote, "--token-stdin"] = configureRemote root (urlOf remote) True.
 dispatch root ["serve-token"] = makeServerToken root.
 dispatch root ["gc"] = gc root.
 dispatch root ["fetch"] = print ("fetched " + fetchRemote root).
 dispatch root ["push"] = push root.
+dispatch root ["commit-merge", message, "--expect", local, remote] =
+  _ = expectConflict root local remote;
+  finishMerge root message.
 dispatch root ["commit-merge", message] = commitMerge root message.
 dispatch root ["pull"] = pull root.
 dispatch root ["recover"] = recoverCheckout root.
@@ -1522,11 +1664,22 @@ dispatch root ["status"] = status root.
 dispatch root ["status", "--json"] = statusJson root.
 dispatch root ["history", "--json"] = historyJson root.
 dispatch root ["history", "--page", cursor, path] = historyPage root cursor path.
+dispatch root ["sync-plan", "--json"] = syncPlan root.
 dispatch root ["sync"] = syncRepo root False.
 dispatch root ["sync", "--json"] = syncRepo root True.
+dispatch root ["sync", "--json", "--require-remote"] =
+  if exists (meta root "remote.json") then syncRepo root True
+  else syncReport root True "local" "" "" "" [].
+dispatch root ["sync", "--json", "--require-remote", "--expect-plan", plan] =
+  _ = check (validId plan) "invalid sync plan token";
+  _ = check (exists (meta root "remote.json")) "remote configuration changed since the sync preview";
+  syncReviewed root True plan.
 dispatch root ["blame", path] = blameFile root path False.
 dispatch root ["blame", path, "--json"] = blameFile root path True.
 dispatch root ["conflicts"] = showConflicts root False.
+dispatch root ["resolve", path, choice, "--expect", local, remote] =
+  _ = expectConflict root local remote;
+  resolveFile root path choice.
 dispatch root ["resolve", path, choice] = resolveFile root path choice.
 dispatch root ["conflicts", "--json"] = showConflicts root True.
 dispatch root ("config" :: rest) = configure root rest.

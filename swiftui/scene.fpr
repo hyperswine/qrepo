@@ -1,0 +1,34 @@
+# Common layout, identity and actions before lowering to either renderer.
+# Gaps and padding use std/ui spacing tokens. Scene keys are unique among siblings. A button's action and argument
+# travel together; the browser host maps them into its application codec.
+L = use "std/list".
+V = use "std/view".
+UI = use "std/ui".
+J = use "std/jsondoc".
+Native = use "project".
+
+Axis = Type (Row | Column).
+Action = { name : String, argument : String }.
+Control = { key : String, action : Action, enabled : Bool }.
+Node = Type (Stack Axis String Int Int (List Node) | Heading String | Label String | Button Control String).
+
+browser onAction node = case node of
+    Stack axis key gap pad kids ->
+      style = { UI.stack | gap = gap, pad = pad };
+      children = L.map (browser onAction) kids;
+      UI.keyed key (case axis of Row -> UI.hstack style children | Column -> UI.vstack style children)
+  | Heading s -> UI.label { UI.txt | size = UI.Heading } s
+  | Label s -> UI.text UI.txt s
+  | Button control s ->
+      attrs = if control.enabled then [onAction control.action] else [V.Att "disabled" "disabled"];
+      UI.keyed control.key (UI.button UI.btn attrs s).
+
+native node = case node of
+    Stack axis key gap pad kids ->
+      Native.wireNode { Native.wireDefaults | key = key, spacing = UI.spacing gap, padding = UI.spacing pad,
+        role = (case axis of Row -> "row" | Column -> "column") } (L.map native kids)
+  | Heading s -> Native.wireNode { Native.wireDefaults | role = "heading" } [J.JStr s]
+  | Label s -> Native.wireNode Native.wireDefaults [J.JStr s]
+  | Button control s ->
+      Native.wireNode { Native.wireDefaults | tag = "button", key = control.key,
+        action = control.action.name, argument = control.action.argument, enabled = control.enabled } [J.JStr s].

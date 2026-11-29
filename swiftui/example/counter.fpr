@@ -1,0 +1,15 @@
+Scene = use "../scene".
+
+button key name argument enabled label = Scene.Button { key = key, enabled = enabled,
+  action = { name = name, argument = argument } } label.
+
+view n = Scene.Stack Scene.Column "counter" 3 4
+  [ Scene.Heading "Counter"
+  , Scene.Label "Count: {n}"
+  , Scene.Stack Scene.Row "actions" 2 0
+    [button "increment" "add" "1" True "Add One", button "reset" "reset" "" (n != 0) "Reset"] ].
+
+update action argument n = case (action, argument) of
+    ("add", "1") -> n + 1
+  | ("reset", "") -> 0
+  | _ -> n.

@@ -16,10 +16,10 @@ trap 'rm -rf "$scratch"' EXIT
 
 "$FPR" build qr.fpr --system=posix --harts 2 --with posix.c -o "$scratch/qr"
 "$FPR" build editor/main.fpr --embed --with posix.c --with editor/bridge.c \
-  --link -Wl,-exported_symbol,_qrepo_editor_run -o "$scratch/libQRepoEditor.dylib"
+  --link -Wl,-exported_symbol,_qrepo_editor_run --link -Wl,-exported_symbol,_qrepo_editor_restartable -o "$scratch/libQRepoEditor.dylib"
 swiftc -swift-version 6 -parse-as-library -module-cache-path "$scratch/swift-cache" \
   -import-objc-header editor/bridge.h -L "$scratch" -lQRepoEditor \
-  -Xlinker -rpath -Xlinker @executable_path/../Frameworks editor/Transport.swift editor/Editor.swift -o "$scratch/QRepoEditor"
+  -Xlinker -rpath -Xlinker @executable_path/../Frameworks swiftui/EmbeddedTransport.swift editor/Transport.swift swiftui/NativeNode.swift editor/Editor.swift -o "$scratch/QRepoEditor"
 
 app="$output/QRepo Editor.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"

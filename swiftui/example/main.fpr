@@ -1,0 +1,37 @@
+unsafe extbase.
+
+J = use "std/jsondoc".
+L = use "std/list".
+O = use "std/option".
+Scene = use "../scene".
+Counter = use "counter".
+
+Host.next : Unit -> Result String String .
+Host.emit : String -> Unit .
+
+Window = { id : String, title : String, count : Int }.
+initial : List Window .
+initial = [{ id = "first", title = "FP-RISC Counter", count = 0 },
+           { id = "second", title = "FP-RISC Counter 2", count = 0 }].
+
+render window = Host.emit (J.render (J.JObj
+  [("window", J.JStr window.id), ("title", J.JStr window.title),
+   ("tree", Scene.native (Counter.view window.count))])).
+
+text key value = case J.get key value of Ok (J.JStr s) -> s | _ -> "".
+
+dispatch event windows =
+  id = case text "window" event of "" -> "first" | target -> target;
+  case L.find (fn w -> w.id == id) windows of
+      O.None -> windows
+    | O.Some window ->
+        next = { window | count = Counter.update (text "event" event) (text "argument" event) window.count };
+        _ = render next;
+        L.map (fn w -> if w.id == id then next else w) windows.
+
+step windows = case Host.next Unit of
+    Err _ -> (False, windows)
+  | Ok line ->
+      (True, case J.parse line of Ok value -> dispatch value windows | Err _ -> windows).
+
+main = _ = L.each render initial; _ = Sys.loop initial step; 0.

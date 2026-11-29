@@ -1,0 +1,25 @@
+unsafe extbase.
+
+G = use "std/view".
+UI = use "std/ui".
+Live = use "std/live".
+LJ = use "std/livejs".
+Program = use "std/program".
+Scene = use "../scene".
+Counter = use "counter".
+
+Msg = Type (Action String String).
+codec = @Msg.
+
+view n = Scene.browser (fn event -> G.send codec (Action event.name event.argument)) (Counter.view n).
+update event n = case event of Live.Msg _ (Action name arg) -> (Counter.update name arg n, Nil) | _ -> (n, Nil).
+
+main = case Program.args Unit of
+    [store] ->
+      cfg = { Live.defaults | title = "FP-RISC Counter", port = 0, store = store, journal = False, script = LJ.src Unit };
+      _ = Live.serveProjected cfg
+        { init = 0, update = update, fields = Nil, subs = (fn n -> Nil), codec = codec,
+          cache = Unit, project = (fn sid n -> n), same = (fn a b -> a == b),
+          view = (fn sid n cache -> (G.renderStyled (view n), cache)), css = (fn n -> UI.css (view n)) };
+      0
+  | _ -> Program.fail 2 "usage: counter-web STORE".

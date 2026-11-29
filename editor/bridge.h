@@ -12,4 +12,6 @@ typedef void (*qrepo_publish_view)(void *context, const char *bytes, size_t size
 int qrepo_editor_run(const char *qr, void *context,
                      qrepo_read_event read, qrepo_publish_view publish);
 
+int qrepo_editor_restartable(void);
+
 #endif

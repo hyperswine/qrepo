@@ -16,7 +16,7 @@ mkdir "$scratch/workspace"
 workspace=$(cd "$scratch/workspace" && pwd -P)
 swiftc -swift-version 6 -parse-as-library -module-cache-path "$scratch/swift-cache" \
   -import-objc-header editor/bridge.h -L "$frameworks" -lQRepoEditor \
-  -Xlinker -rpath -Xlinker "$frameworks" editor/Transport.swift editor/Smoke.swift -o "$scratch/smoke"
+  -Xlinker -rpath -Xlinker "$frameworks" swiftui/EmbeddedTransport.swift editor/Transport.swift editor/Smoke.swift -o "$scratch/smoke"
 
 "$qr" --root "$workspace" init
 printf '%s\n' '# Initial file' > "$workspace/notes.md"
@@ -29,3 +29,8 @@ cmp "$scratch/checkpoint" "$workspace/notes.md"
 cmp "$scratch/checkpoint" "$scratch/rechecked"
 test -z "$(find "$workspace/.qrepo" -maxdepth 1 -name 'editor-draft-*.json' -print)"
 printf '%s\n' 'Checkpoint bytes and draft cleanup: PASS'
+
+"$scratch/smoke" "$qr" "$workspace" restart
+
+QR="$qr" python3 editor/test_sync.py "$scratch/smoke" "$scratch"
+QR="$qr" python3 tests/workspace_api.py "$scratch/smoke"

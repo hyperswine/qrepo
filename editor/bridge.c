@@ -29,6 +29,14 @@ static V emit_view(V value) {
 }
 FPR_FN_CSTACK(fpr_g_Host_x2eemit, emit_view, 1);
 
+int qrepo_editor_restartable(void) {
+#ifdef FPR_EMBED_RESTARTABLE
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 int qrepo_editor_run(const char *qr, void *context,
                      qrepo_read_event read, qrepo_publish_view publish) {
     if (!qr || !read || !publish) return FPR_EMBED_INVALID_ARGUMENT;
@@ -42,5 +50,8 @@ int qrepo_editor_run(const char *qr, void *context,
     host = NULL;
     read_event = NULL;
     publish_view = NULL;
+#ifdef FPR_EMBED_RESTARTABLE
+    atomic_flag_clear(&started);
+#endif
     return status;
 }
