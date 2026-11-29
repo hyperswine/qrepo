@@ -185,22 +185,23 @@ validPattern = Glob.validRule.
 # mid-write -- this process holds the repository lock, so its writer is gone
 # -- and is removed.
 Item = Type (File String String | Skipped String String).
-walk : String -> String -> List { anchored : Bool, parts : List String } -> List Item .
-walk root rel rs =
+walk : Bool -> String -> List { anchored : Bool, parts : List String } -> List Item .
+walk hashes rel rs =
   ls rel |> L.concatMap (fn name ->
     path = if rel == "" then name else rel + "/" + name;
     if ignored rs path then []
     else if S.toLower name == ".qrepo" then [Skipped path "a nested repository's metadata"]
     else
       kind = need (Qfs.kind path);
-      if kind == 1 then walk root path rs
+      if kind == 1 then walk hashes path rs
       else if kind != 0 then [Skipped path "a symlink or special file"]
-      else if isTemp name then dropTemp path
+      else if isTemp name then (if hashes then dropTemp path else [])
       else if reserved name then [Skipped path "a reserved name"]
-      else [File path (fileId path)]).
+      else [File path (if hashes then fileId path else "")]).
 
 dropTemp path = _ = need (Qfs.remove path); [].
-walkAll root = walk root "" (rules root).
+walkAll root = walk True "" (rules root).
+filesJson root = walk False "" (rules root) |> files |> L.map (fn item -> (path, _) = item; J.Text path) |> J.Sequence |> encode |> print.
 files items = items |> L.filterMap (fn item -> case item of File p id -> O.Some (p, id) | _ -> O.None).
 skips items = items |> L.filterMap (fn item -> case item of Skipped p why -> O.Some ("skipped (not versioned): " + p + " -- " + why) | _ -> O.None).
 scan : String -> List (String, String) .
@@ -352,10 +353,31 @@ historyJson root = historyGo root (head root) [] |> J.Sequence |> encode |> prin
 historyGo _ "" acc = L.reverse acc.
 historyGo root id acc =
   rec = record root id;
-  entry = obj [("id", J.Text id), ("message", field "message" rec), ("author", field "author" rec),
-               ("timestamp", field "timestamp" rec), ("parents", field "parents" rec)];
-  next = case parents rec of [] -> "" | p :: _ -> p;
-  historyGo root next (entry :: acc).
+  historyGo root (firstParent rec) (historyEntry id rec :: acc).
+
+historyEntry id rec =
+  obj [("id", J.Text id), ("message", field "message" rec), ("author", field "author" rec),
+       ("timestamp", field "timestamp" rec), ("parents", field "parents" rec)].
+
+firstParent rec = case parents rec of [] -> "" | p :: _ -> p.
+
+# The cursor is the next commit to examine, so a filtered page can be empty
+# and still have a continuation. Bound both rows returned and commits read.
+historyPage root cursor path =
+  _ = check (cursor == "" or validId cursor) "invalid history cursor";
+  _ = check (path == "" or validPath path) "unsafe path";
+  start = if cursor == "" then head root else cursor;
+  (entries, next) = pageGo root path start 30 200 [];
+  print (encode (obj [("entries", J.Sequence entries), ("next", J.Text next)])).
+
+pageGo root path id left work acc =
+  if id == "" or left == 0 or work == 0 then (L.reverse acc, id)
+  else
+    rec = record root id;
+    parent = firstParent rec;
+    changed = path == "" or blobIn root id path != blobIn root parent path;
+    if changed then pageGo root path parent (left - 1) (work - 1) (historyEntry id rec :: acc)
+    else pageGo root path parent left (work - 1) acc.
 
 resolveId root "HEAD" = head root.
 resolveId _ name | validId name = name.
@@ -378,8 +400,10 @@ blobAt root rev path =
   case field path state of J.Text id -> id | _ -> Program.fail 1 ("no such file at {rev}: " + path).
 
 # checked whole before the first byte is written: a corrupt object prints nothing
-showFile root rev path =
+showFile root rev path limit =
   id = blobAt root rev path;
+  _ = if limit < 0 then Unit else
+        check (need (Qfs.size (objectPath root id)) - 5 <= limit) "file exceeds the requested byte limit";
   _ = verifyObject root "blob" id;
   need (Qfs.emit (objectPath root id) 5).
 
@@ -1469,7 +1493,7 @@ gc root =
   _ = put root "verified" keptMarks;
   print "removed {L.length dead} unreachable objects ({bytes} bytes); kept {M.size live}".
 
-commands = "init|status [--json]|commit MESSAGE|history [--json]|diff|tag NAME|show REV PATH|restore REV PATH [--force]|ignore PATTERN|gc|config [device NAME|merge-rules on|off]|sync [--json]|blame PATH [--json]|conflicts [--json]|resolve PATH ours|theirs|both|merge-json BASE LEFT RIGHT|serve PORT [--address ADDRESS]|serve-token|clone REMOTE [--token-stdin]|remote REMOTE [--token-stdin]|fetch|pull|push|commit-merge MESSAGE|recover".
+commands = "init|files --json|status [--json]|commit MESSAGE|history [--json]|history --page CURSOR PATH|diff|tag NAME|show REV PATH [--max-bytes N]|restore REV PATH [--force]|ignore PATTERN|gc|config [device NAME|merge-rules on|off]|sync [--json]|blame PATH [--json]|conflicts [--json]|resolve PATH ours|theirs|both|merge-json BASE LEFT RIGHT|serve PORT [--address ADDRESS]|serve-token|clone REMOTE [--token-stdin]|remote REMOTE [--token-stdin]|fetch|pull|push|commit-merge MESSAGE|recover".
 usage _ = Program.fail 2 ("usage: qr [--root DIRECTORY] " + commands).
 
 run : String -> List String -> Unit .
@@ -1493,9 +1517,11 @@ dispatch root ["push"] = push root.
 dispatch root ["commit-merge", message] = commitMerge root message.
 dispatch root ["pull"] = pull root.
 dispatch root ["recover"] = recoverCheckout root.
+dispatch root ["files", "--json"] = filesJson root.
 dispatch root ["status"] = status root.
 dispatch root ["status", "--json"] = statusJson root.
 dispatch root ["history", "--json"] = historyJson root.
+dispatch root ["history", "--page", cursor, path] = historyPage root cursor path.
 dispatch root ["sync"] = syncRepo root False.
 dispatch root ["sync", "--json"] = syncRepo root True.
 dispatch root ["blame", path] = blameFile root path False.
@@ -1508,7 +1534,11 @@ dispatch root ["commit", message] = commit root message.
 dispatch root ["history"] = history root (head root).
 dispatch root ["diff"] = diff root.
 dispatch root ["tag", name] = tag root name.
-dispatch root ["show", rev, path] = showFile root rev path.
+dispatch root ["show", rev, path] = showFile root rev path (0 - 1).
+dispatch root ["show", rev, path, "--max-bytes", value] =
+  case S.toInt value of
+      Ok n -> if n >= 0 then showFile root rev path n else usage Unit
+    | Err _ -> usage Unit.
 dispatch root ["restore", rev, path] = restore root rev path False.
 dispatch root ["restore", rev, path, "--force"] = restore root rev path True.
 dispatch root ["ignore", rule] = ignore root rule.

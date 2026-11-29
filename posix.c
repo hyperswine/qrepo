@@ -371,3 +371,18 @@ static V endrepo(V unit){(void)unit;if(lockfd>=0){close(lockfd);lockfd=-1;}
   signal(SIGPIPE,SIG_IGN); /* a peer that hangs up is not the listener's death */
   return V_UNIT;}
 FPR_FN_CSTACK(fpr_g_Qfs_x2eend,endrepo,1);
+
+/* Long-lived clients release both descriptors after each operation. */
+static V closerepo(V unit) {
+  endrepo(unit);
+  if (rootfd >= 0) { close(rootfd); rootfd = -1; }
+  return V_UNIT;
+}
+FPR_FN_CSTACK(fpr_g_Qfs_x2eclose,closerepo,1);
+
+static V isutf8(V value) {
+  const str_t *s = (const str_t *)value;
+  const unsigned char *bytes = (const unsigned char *)s->bytes;
+  return !memchr(bytes, 0, s->len) && utf8(bytes, s->len) ? V_TRUE : V_FALSE;
+}
+FPR_FN(fpr_g_Qfs_x2eisUtf8,isutf8,1);

@@ -83,6 +83,12 @@ never followed. Two kinds of name are reserved in every path component and
 refused in any tree, local or remote: `.qrepo` under any casing, and
 `.qr-tmp-*`, which publication gives its temporary files.
 
+## macOS Markdown editor
+
+Build the native SwiftUI prototype with `./editor/build.sh`. See the
+[editor guide](editor/README.md) for opening a workspace, saving Markdown, and
+creating checkpoints.
+
 ## Implementation boundary
 
 - `qr.fpr`: command dispatch, snapshots, SHA-256 object identities, integrity

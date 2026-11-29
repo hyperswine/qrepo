@@ -1,0 +1,462 @@
+unsafe extbase.
+
+UI = use "std/ui".
+G = use "std/view".
+J = use "std/jsondoc".
+L = use "std/list".
+S = use "std/string".
+P = use "std/proc".
+Program = use "std/program".
+T = use "../text".
+
+Qfs.begin : String -> Int -> Result Unit String .
+Qfs.close : Unit -> Unit .
+Qfs.size : String -> Result Int String .
+Qfs.read : String -> Result String String .
+Qfs.write : String -> String -> Int -> Result Unit String .
+Qfs.isUtf8 : String -> Bool .
+Qfs.sha256 : String -> String .
+Qfs.kind : String -> Result Int String .
+Qfs.remove : String -> Result Unit String .
+
+Entry = { id : String, message : String }.
+Page = { history : List Entry, next : String }.
+Listing = { files : List String, page : Page, problem : String }.
+Recovery = { raw : String, text : String, base : String }.
+Model = { root : String, path : String, draft : String, saved : String,
+          revision : Int, status : String, listing : Listing,
+          historical : String, historicalText : String, previewError : String,
+          search : String, onlyFile : Bool, diffMode : Bool, confirmRestore : Bool,
+          recovery : Recovery, recoveryOffered : Bool }.
+Msg = Type (ChooseWorkspace | ChooseFile | Workspace String | Open String
+          | Edit String Int String | Save | Checkpoint | Invalid String
+          | Refresh | Preview String | WorkingDraft | ToggleDiff
+          | Search String | FilterHistory | MoreHistory
+          | RequestRestore | CancelRestore | Restore
+          | RecoverDraft | DismissRecovery | RecoveryWritten String
+          | WorkspaceOpened String Listing | MarkdownOpened String String Recovery Listing | MarkdownSaved String
+          | ListingLoaded Listing | PageLoaded Bool Page | Checkpointed String Listing | Previewed String (Result String String)).
+Cmd = Type (Idle | PickWorkspace | PickFile | VerifyWorkspace String
+          | ReadMarkdown String | WriteMarkdown String | MakeCheckpoint | ReadListing | ReadPreview String
+          | ReadPage Bool Bool | PersistDraft | ClearRecovery).
+
+emptyPage : Page .
+emptyPage = { history = [], next = "" }.
+emptyRecovery : Recovery .
+emptyRecovery = { raw = "", text = "", base = "" }.
+emptyListing : Listing .
+emptyListing = { files = [], page = emptyPage, problem = "" }.
+
+limit = 262144.
+init : Unit -> Model .
+init u = { root = "", path = "", draft = "", saved = "", revision = 0,
+           status = "Open a QRepo workspace to begin.", listing = emptyListing,
+           historical = "", historicalText = "", previewError = "", search = "", onlyFile = False,
+           diffMode = False, confirmRestore = False, recovery = emptyRecovery, recoveryOffered = False }.
+
+dirty m = m.draft != m.saved.
+note m why = { m | status = why }.
+
+update : Msg -> Model -> (Model, Cmd) .
+update ChooseWorkspace m = if dirty m then (note m "Save your changes before switching workspaces.", Idle) else (m, PickWorkspace).
+update ChooseFile m = if dirty m then (note m "Save your changes before opening another file.", Idle)
+                     else if m.root == "" then (m, Idle) else (m, PickFile).
+update (Workspace root) m = if dirty m then (m, Idle) else (m, VerifyWorkspace root).
+update (Open path) m = if dirty m or m.root == "" then (m, Idle) else (m, ReadMarkdown path).
+update (Edit path revision text) m =
+  if m.recoveryOffered or path == "" or path != m.path or revision <= m.revision then (m, Idle)
+  else if strlen text > limit or not (Qfs.isUtf8 text) then
+    ({ m | revision = revision, status = "Edit refused. Use UTF-8 text up to 256 KiB." }, Idle)
+  else ({ m | draft = text, revision = revision, confirmRestore = False,
+               status = if text == m.saved then "Saved" else "Unsaved changes" },
+         if m.recoveryOffered then Idle else PersistDraft).
+update Save m = if m.path == "" or not (dirty m) then (m, Idle) else (m, WriteMarkdown m.draft).
+update Checkpoint m =
+  if m.path == "" then (m, Idle)
+  else if dirty m then (note m "Save your changes before creating a checkpoint.", Idle)
+  else (m, MakeCheckpoint).
+update (Invalid why) m = (note m why, Idle).
+update Refresh m = (m, if m.root == "" then Idle else ReadListing).
+update (Preview id) m =
+  (m, if m.path != "" and L.any (fn e -> e.id == id) m.listing.page.history then ReadPreview id else Idle).
+update WorkingDraft m =
+  ({ m | historical = "", historicalText = "", previewError = "", diffMode = False, confirmRestore = False }, Idle).
+update ToggleDiff m = ({ m | diffMode = not m.diffMode, confirmRestore = False }, Idle).
+update (Search s) m = ({ m | search = s }, Idle).
+update FilterHistory m = (m, if m.path == "" then Idle else ReadPage (not m.onlyFile) False).
+update MoreHistory m = (m, if m.listing.page.next == "" then Idle else ReadPage m.onlyFile True).
+update RequestRestore m =
+  if canRestore m then ({ m | diffMode = True, confirmRestore = True }, Idle) else (m, Idle).
+update CancelRestore m = ({ m | confirmRestore = False }, Idle).
+update Restore m =
+  if m.confirmRestore and canRestore m
+    then ({ m | confirmRestore = False }, WriteMarkdown m.historicalText) else (m, Idle).
+update RecoverDraft m =
+  if m.recoveryOffered and not (dirty m)
+    then ({ m | draft = m.recovery.text, recoveryOffered = False, status = "Recovered draft. Review before saving." }, PersistDraft)
+    else (m, Idle).
+update DismissRecovery m = (m, if m.recoveryOffered and not (dirty m) then ClearRecovery else Idle).
+update (RecoveryWritten raw) m =
+  ({ m | recovery = { m.recovery | raw = raw }, recoveryOffered = False }, Idle).
+update (WorkspaceOpened root listing) m =
+  ({ init Unit | root = root, revision = m.revision, listing = listing, status = "Choose a Markdown file." }, Idle).
+update (MarkdownOpened path text recovery listing) m =
+  recovered = recovery.raw != "" and recovery.text != text;
+  ({ m | path = path, draft = text, saved = text, status = "Opened {path}", listing = listing,
+         historical = "", historicalText = "", previewError = "", diffMode = False, confirmRestore = False,
+         recovery = recovery, recoveryOffered = recovered }, Idle).
+update (MarkdownSaved text) m =
+  ({ m | draft = text, saved = text, status = "Saved {m.path}", confirmRestore = False }, Idle).
+update (ListingLoaded listing) m = ({ m | listing = listing }, Idle).
+update (PageLoaded filtered page) m = ({ m | onlyFile = filtered, listing = { m.listing | page = page, problem = "" } }, Idle).
+update (Checkpointed summary listing) m = ({ m | status = summary, listing = listing }, Idle).
+update (Previewed id (Ok text)) m =
+  ({ m | historical = id, historicalText = text, previewError = "", confirmRestore = False }, Idle).
+update (Previewed id (Err why)) m =
+  ({ m | historical = id, historicalText = "", previewError = why, confirmRestore = False }, Idle).
+
+canRestore m = m.historical != "" and m.previewError == "" and not (dirty m) and
+               not m.recoveryOffered and m.historicalText != m.saved.
+
+# Every turn releases the same QRepo lock used by the CLI. The lock is
+# released before launching qr, which acquires it in its own process.
+inRepo root work =
+  result = case Qfs.begin root 0 of Err why -> Err why | Ok _ -> work Unit;
+  _ = Qfs.close Unit;
+  result.
+
+smallText path = case Qfs.size path of
+    Err why -> Err why
+  | Ok n -> if n > limit then Err "Markdown files are limited to 256 KiB."
+            else case Qfs.read path of
+                Err why -> Err why
+              | Ok s -> if strlen s <= limit and Qfs.isUtf8 s then Ok s else Err "Expected UTF-8 text up to 256 KiB.".
+
+validPath path = (S.endsWith ".md" path or S.endsWith ".markdown" path) and
+  not (L.any (fn p -> p == "" or p == "." or p == ".." or p == ".qrepo" or S.startsWith ".qr-tmp-" p) (S.split "/" path)).
+
+repoFormat u = case smallText ".qrepo/config.json" of
+    Err why -> Err why
+  | Ok text -> case J.parse text of
+      Err why -> Err why
+    | Ok j -> if J.get "format" j == Ok (J.JNum 2) then Ok Unit else Err "Expected a QRepo format 2 workspace.".
+
+reply msg m = case update msg m of (next, _) -> (next, "").
+
+runQr qr root args = case P.runWithin 30000 (qr :: "--root" :: root :: args) of
+    Err why -> Err why
+  | Ok r -> if r.status == 0 then Ok r.out else Err (S.trim (if r.err == "" then r.out else r.err)).
+
+jsonList qr root args = case runQr qr root args of
+    Err why -> Err why
+  | Ok output -> case J.parse output of
+      Ok (J.JArr xs) -> Ok xs
+    | Ok _ -> Err "Expected a JSON array."
+    | Err why -> Err why.
+
+fileEntry j = case j of J.JStr path -> if validPath path then [path] else [] | _ -> [].
+historyEntry j = case (J.get "id" j, J.get "message" j) of
+    (Ok (J.JStr id), Ok (J.JStr message)) -> [{ id = id, message = message }]
+  | _ -> [].
+
+loadPage qr root cursor path = case runQr qr root ["history", "--page", cursor, path] of
+    Err why -> Err why
+  | Ok output -> case J.parse output of
+      Err why -> Err why
+    | Ok doc -> case (J.get "entries" doc, J.get "next" doc) of
+        (Ok (J.JArr entries), Ok (J.JStr next)) -> Ok { history = L.concatMap historyEntry entries, next = next }
+      | _ -> Err "Invalid history page.".
+
+loadListing qr root path current =
+  files = jsonList qr root ["files", "--json"];
+  history = loadPage qr root "" path;
+  { files = (case files of Ok xs -> L.concatMap fileEntry xs | Err _ -> current.files),
+    page = (case history of Ok page -> page | Err _ -> current.page),
+    problem = (case (files, history) of
+        (Err why, _) -> "File list could not be refreshed: {why}"
+      | (_, Err why) -> "History could not be refreshed: {why}"
+      | _ -> "") }.
+
+filterPath m = if m.onlyFile then m.path else "".
+
+draftPath path = ".qrepo/editor-draft-{Qfs.sha256 path}.json".
+readStored path = case Qfs.kind (draftPath path) of
+    Ok kind ->
+      if kind == (0 - 1) then Ok ""
+      else if kind != 0 then Err "Draft recovery file is unavailable."
+      else (case Qfs.size (draftPath path) of
+          Err why -> Err why
+        | Ok n -> if n <= 1600000 then Qfs.read (draftPath path) else Err "Draft recovery file is too large.")
+  | Err why -> Err why.
+
+readRecovery path = case readStored path of
+    Err why -> Err why
+  | Ok "" -> Ok emptyRecovery
+  | Ok raw -> case J.parse raw of
+      Ok doc -> (case (J.get "path" doc, J.get "base" doc, J.get "draft" doc) of
+          (Ok (J.JStr storedPath), Ok (J.JStr base), Ok (J.JStr draft)) ->
+            if storedPath == path and strlen draft <= limit and Qfs.isUtf8 draft
+              then Ok { raw = raw, base = base, text = draft } else Err "Invalid recovery draft."
+        | _ -> Err "Invalid recovery draft.")
+    | Err why -> Err why.
+
+draftRecord m = J.render (J.JObj [("path", J.JStr m.path), ("base", J.JStr (Qfs.sha256 m.saved)), ("draft", J.JStr m.draft)]).
+
+storeDraft m raw = inRepo m.root (fn u ->
+  case readStored m.path of
+      Err why -> Err why
+    | Ok previous -> if previous != m.recovery.raw then Err "Another editor changed the recovery draft."
+        else if raw == previous then Ok Unit
+        else if raw == "" then Qfs.remove (draftPath m.path)
+        else Qfs.write (draftPath m.path) raw 0).
+
+persist m raw = case storeDraft m raw of
+    Ok _ -> reply (RecoveryWritten raw) m
+  | Err why -> reply (Invalid "Draft recovery: {why}") m.
+
+finishSave m text =
+  (saved, _) = update (MarkdownSaved text) m;
+  if saved.recoveryOffered then (saved, "") else persist saved "".
+
+readPreview qr root path id = case runQr qr root ["show", id, path, "--max-bytes", str limit] of
+    Err why -> Err why
+  | Ok text -> if Qfs.isUtf8 text then Ok text else Err "This checkpoint does not contain UTF-8 Markdown.".
+
+perform qr cmd m = case cmd of
+    Idle -> (m, "")
+  | PickWorkspace -> (m, "pickWorkspace")
+  | PickFile -> (m, "pickFile")
+  | VerifyWorkspace root -> (case inRepo root repoFormat of
+      Err why -> reply (Invalid "Could not open workspace: {why}") m
+    | Ok _ -> reply (WorkspaceOpened root (loadListing qr root "" emptyListing)) m)
+  | ReadMarkdown path ->
+      if not (validPath path) then reply (Invalid "Choose a Markdown file inside the workspace.") m
+      else
+        opened = inRepo m.root (fn u -> case smallText path of
+            Err why -> Err why
+          | Ok text -> Ok (text, readRecovery path));
+        (case opened of
+          Err why -> reply (Invalid "Open failed: {why}") m
+        | Ok (text, recovery) ->
+          listing = if m.onlyFile then
+              (case loadPage qr m.root "" path of
+                Ok page -> { m.listing | page = page, problem = "" }
+              | Err why -> { m.listing | page = emptyPage, problem = why })
+            else m.listing;
+          (case recovery of
+            Ok r -> reply (MarkdownOpened path text r listing) m
+          | Err why -> (note { m | path = path, draft = text, saved = text, listing = listing,
+              historical = "", historicalText = "", previewError = "", diffMode = False, confirmRestore = False,
+              recovery = emptyRecovery, recoveryOffered = False } "Opened {path}. Draft recovery: {why}", "")))
+  | WriteMarkdown text ->
+      result = inRepo m.root (fn u -> case smallText m.path of
+          Err why -> Err why
+        | Ok current -> if current != m.saved then Err "The file changed on disk. Your draft is still open."
+                        else Qfs.write m.path text 0);
+      (case result of
+          Err why -> reply (Invalid "Save failed: {why}") m
+        | Ok _ -> finishSave m text)
+  | ReadListing -> reply (ListingLoaded (loadListing qr m.root (filterPath m) m.listing)) m
+  | ReadPage filtered append ->
+      cursor = if append then m.listing.page.next else "";
+      (case loadPage qr m.root cursor (if filtered then m.path else "") of
+          Err why -> reply (Invalid "History: {why}") m
+        | Ok page -> reply (PageLoaded filtered (if append then { page | history = L.append m.listing.page.history page.history } else page)) m)
+  | PersistDraft -> persist m (if dirty m then draftRecord m else "")
+  | ClearRecovery -> persist m ""
+  | ReadPreview id -> reply (Previewed id (readPreview qr m.root m.path id)) m
+  | MakeCheckpoint -> case P.runWithin 30000 [qr, "--root", m.root, "commit", "Edit {m.path}"] of
+      Err why -> reply (Invalid "Checkpoint did not complete: {why}. Check QRepo history before retrying.") m
+    | Ok r -> if r.status == 0 then reply (Checkpointed (S.trim r.out) (loadListing qr m.root (filterPath m) m.listing)) m
+              else reply (Invalid "Checkpoint failed: {S.trim (if r.err == "" then r.out else r.err)}") m.
+
+# The native renderer projects a subset of std/view. Attributes describe
+# native roles where an HTML tag alone has no equivalent in AppKit.
+attr k v = G.Att k v.
+role name = attr "native-role" name.
+action name enabled title = UI.button UI.btn
+  [attr "native-action" name, attr "native-enabled" (if enabled then "true" else "false")] title.
+
+item name value selected enabled title =
+  UI.keyed value (UI.button UI.btn
+    [role "item", attr "native-action" name, attr "native-argument" value,
+     attr "native-selected" (if selected then "true" else "false"),
+     attr "native-enabled" (if enabled then "true" else "false")] title).
+
+heading title = UI.labelWith { UI.txt | size = UI.Heading } [role "heading"] title.
+panel title width contents = UI.vstackWith { UI.stack | gap = 2 }
+  [role "panel", attr "native-width" (str width)] [heading title, UI.vstackWith UI.stack [role "scroll"] contents].
+
+sidebar m =
+  query = S.toLower m.search;
+  found = L.filter (fn path -> S.contains query (S.toLower path)) m.listing.files;
+  UI.vstackWith { UI.stack | gap = 2 } [role "panel", attr "native-width" "190"]
+    [ heading "Workspace Files"
+    , UI.keyed "search:{m.root}" (UI.input { UI.field | placeholder = "Find files" }
+        [role "search", attr "native-action" "search", attr "native-value" m.search,
+         attr "native-enabled" (if m.root != "" then "true" else "false")])
+    , UI.vstackWith UI.stack [role "scroll"]
+        (if L.isEmpty found then [UI.text UI.txt (if m.root == "" then "Open a workspace." else "No matching Markdown files.")]
+         else L.map (fn path -> item "open" path (m.path == path) (not (dirty m)) path) found)
+    ].
+
+historyPane m =
+  page = m.listing.page;
+  rows = L.map (fn entry -> item "preview" entry.id (m.historical == entry.id) (m.path != "")
+           "{entry.message} · {substr entry.id 0 8}") page.history;
+  panel "Checkpoints" 220
+    (L.concat [[ action "filterHistory" (m.path != "") (if m.onlyFile then "Show All Checkpoints" else "Only This File")
+     , item "workingDraft" "draft" (m.historical == "") True "Working Draft" ]
+      , (if L.isEmpty rows then [UI.text UI.txt "No checkpoints on this page."] else rows)
+      , (if page.next == "" then [] else [action "moreHistory" True "Load More"]) ]).
+
+diffLines : String -> List String -> List String .
+
+diffLines prefix xs = L.map (fn line -> prefix + line) xs.
+diffRows : List String -> List String -> Int -> Int -> List (Int, Int) -> List String .
+
+diffRows old new i j matches = case matches of
+    [] -> L.append (diffLines "- " old) (diffLines "+ " new)
+  | (a, b) :: rest ->
+      removed = L.take (a - i) old;
+      added = L.take (b - j) new;
+      tailOld = L.drop (a - i) old;
+      tailNew = L.drop (b - j) new;
+      case (tailOld, tailNew) of
+          (line :: os, _ :: ns) -> L.append (diffLines "- " removed)
+            (L.append (diffLines "+ " added) (("  " + line) :: diffRows os ns (a + 1) (b + 1) rest))
+        | _ -> [].
+
+lineDiff old new =
+  a = T.linesOf old;
+  b = T.linesOf new;
+  if old == new then "No line changes."
+  else if L.length a + L.length b > 1600 then "This comparison exceeds the 1,600-line diff limit."
+  else strJoin "\n" (L.map (fn line -> if S.endsWith "\n" line then substr line 0 (strlen line - 1)
+      else line + "  ⟨no final newline⟩") (diffRows a b 0 0 (T.matches a b))).
+
+restoreControls m =
+  if m.confirmRestore then
+    [ UI.text UI.txt "Replace the working file with this checkpoint?"
+    , UI.hstackWith { UI.stack | gap = 1 } [role "row"]
+        [action "restore" (canRestore m) "Confirm Restore", action "cancelRestore" True "Cancel"] ]
+  else if canRestore m then [action "requestRestore" True "Restore Checkpoint…"] else [].
+
+preview m = UI.vstackWith { UI.stack | gap = 1 } [role "preview"]
+  (L.concat [[heading (if m.historical == "" then "Markdown Preview" else "Checkpoint {substr m.historical 0 8}")]
+   , (if m.historical != "" and m.previewError == "" and not m.confirmRestore
+      then [action "toggleDiff" True (if m.diffMode then "Show Markdown" else "Compare With Draft")] else [])
+   , restoreControls m
+   , [if m.previewError != "" then UI.text UI.txt m.previewError
+       else if m.diffMode and m.historical != "" then
+         UI.textWith UI.txt [role "diff"] (if m.confirmRestore then lineDiff m.draft m.historicalText else lineDiff m.historicalText m.draft)
+       else UI.textWith UI.txt [role "markdown"] (if m.historical == "" then m.draft else m.historicalText)] ]).
+
+recoveryControls m =
+  if not m.recoveryOffered then [] else
+    [ UI.text UI.txt (if m.recovery.base == Qfs.sha256 m.saved then "A recovery draft is available."
+         else "A recovery draft is available. The file on disk has changed; review before saving.")
+    , UI.hstackWith { UI.stack | gap = 1 } [role "row"]
+        [action "recoverDraft" True "Recover Draft", action "dismissRecovery" True "Discard Recovery"] ].
+
+document m =
+  if m.path == "" then UI.vstackWith UI.stack [role "document"] [UI.text UI.txt "Select a Markdown file to edit."]
+  else UI.vstackWith { UI.stack | gap = 2 } [role "document"]
+    (L.concat [[heading m.path], recoveryControls m,
+     [UI.hstackWith { UI.stack | fill = UI.Grow } [role "split"]
+       [UI.keyed m.path (UI.input { UI.field | rows = 12 }
+          [attr "native-value" m.draft, attr "native-enabled" (if m.recoveryOffered then "false" else "true") ]), preview m]] ]).
+
+view m = UI.pageWith UI.day { UI.stack | gap = 3, pad = 4 }
+  [role "column", attr "native-title" "QRepo Editor"]
+  [ UI.hstackWith { UI.stack | gap = 2 } [role "row"]
+      [ action "chooseWorkspace" (not (dirty m)) "Open Workspace…"
+      , action "chooseFile" (m.root != "" and not (dirty m)) "Open Markdown…"
+      , action "refresh" (m.root != "") "Refresh"
+      , action "save" (dirty m) "Save"
+      , action "checkpoint" (m.path != "" and not (dirty m)) "Checkpoint Workspace"
+      ]
+  , UI.hstackWith { UI.stack | fill = UI.Grow } [role "split"] [sidebar m, document m, historyPane m]
+  , UI.text { UI.txt | size = UI.Caption, tone = UI.Muted }
+      (if m.listing.problem == "" then m.status else "{m.status} · {m.listing.problem}")
+  ].
+
+get key attrs = case attrs of
+    Nil -> ""
+  | G.Att name value :: rest -> if key == name then value else get key rest
+  | _ :: rest -> get key rest.
+
+
+declarations attrs = L.concat (L.map (fn a -> case a of
+    G.Utilities us -> L.concat (L.map (fn u -> case u of G.Base ds -> ds | _ -> Nil) us)
+  | _ -> Nil) attrs).
+
+layout ds spacing padding = case ds of
+    Nil -> (spacing, padding)
+  | G.Gap (G.Px n) :: rest -> layout rest n padding
+  | G.Padding (G.Px n) :: rest -> layout rest spacing n
+  | _ :: rest -> layout rest spacing padding.
+
+node tag attrs kids =
+  kind = get "native-role" attrs;
+  (spacing, padding) = layout (declarations attrs) 0 0;
+  J.JObj [("tag", J.JStr tag), ("role", J.JStr kind), ("key", J.JStr (get "data-lv-key" attrs)),
+          ("action", J.JStr (get "native-action" attrs)), ("enabled", J.JBool (get "native-enabled" attrs != "false")),
+          ("argument", J.JStr (get "native-argument" attrs)), ("selected", J.JBool (get "native-selected" attrs == "true")),
+          ("width", J.JNum (case S.toInt (get "native-width" attrs) of Ok n -> n | Err _ -> 0)),
+          ("spacing", J.JNum spacing), ("padding", J.JNum padding), ("value", J.JStr (get "native-value" attrs)), ("children", J.JArr kids)].
+
+project n = case n of
+    G.El tag attrs kids -> node tag attrs (L.map project kids)
+  | G.Inp attrs -> node "input" attrs Nil
+  | G.Txt s -> J.JStr s
+  | G.Dyn s -> J.JStr s
+  | _ -> J.JNull.
+
+field k j = case J.get k j of Ok v -> v | Err _ -> J.JNull.
+text k j = case field k j of J.JStr s -> s | _ -> "".
+num k j = case field k j of J.JNum n -> n | _ -> 0.
+
+event j = case text "event" j of
+    "chooseWorkspace" -> ChooseWorkspace
+  | "chooseFile" -> ChooseFile
+  | "workspace" -> Workspace (text "root" j)
+  | "open" -> Open (case text "argument" j of "" -> text "path" j | path -> path)
+  | "refresh" -> Refresh
+  | "preview" -> Preview (text "argument" j)
+  | "workingDraft" -> WorkingDraft
+  | "toggleDiff" -> ToggleDiff
+  | "search" -> Search (text "argument" j)
+  | "filterHistory" -> FilterHistory
+  | "moreHistory" -> MoreHistory
+  | "requestRestore" -> RequestRestore
+  | "cancelRestore" -> CancelRestore
+  | "restore" -> Restore
+  | "recoverDraft" -> RecoverDraft
+  | "dismissRecovery" -> DismissRecovery
+  | "edit" -> Edit (text "path" j) (num "revision" j) (text "text" j)
+  | "save" -> Save
+  | "checkpoint" -> Checkpoint
+  | "invalid" -> Invalid (text "reason" j)
+  | _ -> Invalid "Unknown editor event.".
+
+render m native =
+  tree = view m;
+  title = case tree of G.El _ attrs _ -> get "native-title" attrs | _ -> "";
+  Program.writeLine (J.render (J.JObj
+    [("title", J.JStr title), ("root", J.JStr m.root), ("path", J.JStr m.path),
+     ("revision", J.JNum m.revision), ("dirty", J.JBool (dirty m)),
+     ("effect", J.JStr native), ("tree", project tree)])).
+
+step qr m = case Sys.readLine Unit of
+    Err _ -> (False, m)
+  | Ok line ->
+      msg = case J.parse line of Ok j -> event j | Err _ -> Invalid "Invalid editor event.";
+      (next, cmd) = update msg m;
+      (final, native) = perform qr cmd next;
+      _ = render final native;
+      (True, final).
+
+main = case Program.args Unit of
+    [qr] -> _ = render (init Unit) ""; _ = Sys.loop (init Unit) (step qr); 0
+  | _ -> Program.fail 2 "usage: qrepo-editor-engine /absolute/path/to/qr".
