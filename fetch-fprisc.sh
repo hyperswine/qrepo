@@ -1,18 +1,22 @@
 #!/bin/sh
-# Fetches FP-RISC into deps/fprisc (ignored by git) and builds its compiler,
-# which build.sh then uses.  fprisc publishes no releases, so this is the
-# newest main; FPRISC_REF picks another branch or tag, FPRISC_URL another
-# repository.  Run it again to update.
+# Fetch and build the compiler pinned by this QRepo checkout.
 set -eu
 cd "$(dirname "$0")"
-url=${FPRISC_URL:-git@github.com:hyperswine/fprisc.git}
-ref=${FPRISC_REF:-main}
-if [ -d deps/fprisc/.git ]; then
-  git -C deps/fprisc fetch --depth 1 origin "$ref"
-  git -C deps/fprisc checkout -q --detach FETCH_HEAD
-else
-  mkdir -p deps
-  git clone --depth 1 --branch "$ref" "$url" deps/fprisc
+url=${FPRISC_URL:-https://github.com/hyperswine/fprisc.git}
+ref=${FPRISC_REF:-$(cat fprisc.rev)}
+dep=deps/fprisc
+if [ ! -d "$dep/.git" ]; then
+  git init -q "$dep"
+  git -C "$dep" remote add origin "$url"
 fi
-echo "fprisc at $(git -C deps/fprisc log -1 --format='%h %ad %s' --date=short)"
-make -C deps/fprisc fpr
+if [ -n "$(git -C "$dep" status --porcelain --untracked-files=no)" ]; then
+  printf '%s\n' "FP-RISC has local source changes in $dep. Preserve them before fetching another revision." >&2
+  exit 1
+fi
+git -C "$dep" fetch --depth 1 "$url" "$ref"
+git -C "$dep" checkout -q --detach FETCH_HEAD
+if [ -z "${FPRISC_REF:-}" ]; then
+  test "$(git -C "$dep" rev-parse HEAD)" = "$ref"
+fi
+echo "fprisc at $(git -C "$dep" log -1 --format='%H %ad %s' --date=short)"
+make -C "$dep" fpr

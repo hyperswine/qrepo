@@ -10,11 +10,12 @@ branch management.
 
 ## Quickstart (Linux)
 
-Checked on Debian trixie x86-64 with fprisc main (efce2f6) built in a sibling `../fprisc`
-(see fprisc's README: `make fpr`), plus the OpenSSL headers:
+For the native CLI on Linux, install the OpenSSL headers and the compiler
+dependencies listed in the FP-RISC build guide.
 
 ```sh
 sudo apt-get install gcc libssl-dev curl python3
+./fetch-fprisc.sh                             # builds the pinned compiler
 ./build.sh                                   # builds ./qr
 mkdir -p /tmp/ws && echo hi > /tmp/ws/notes.txt
 ./qr --root /tmp/ws init
@@ -25,10 +26,9 @@ mkdir -p /tmp/ws && echo hi > /tmp/ws/notes.txt
 
 ## Build and use
 
-Requires the FP-RISC compiler with 0-based string positions (fprisc from
-2026-10-02 on; an earlier compiler counts from 1, and a build with it misreads
-every object) and a C toolchain. `build.sh` uses `$FPR`, then `../fprisc/fpr`,
-then `fpr` on PATH. macOS uses CommonCrypto; Linux/FreeBSD need
+QRepo uses the FP-RISC commit in [`fprisc.rev`](fprisc.rev). Run
+`./fetch-fprisc.sh` to build it under `deps/fprisc`. Set `FPR` explicitly
+to test a different compiler. macOS uses CommonCrypto; Linux/FreeBSD need
 OpenSSL development headers/libraries (`libcrypto`). The remote's client
 commands run `curl` (std has no TLS). macOS arm64 and Linux x86-64 (Debian trixie)
 have been executed and tested.

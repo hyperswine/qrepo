@@ -4,13 +4,14 @@ A macOS prototype for editing Markdown in an existing native QRepo workspace.
 Build it with the FP-RISC compiler and the Xcode Swift toolchain.
 
 ```sh
+./fetch-fprisc.sh
 ./editor/build.sh
 open "build/QRepo Editor.app"
 ```
 
-Set `FPR` to choose the compiler. With no override, the build uses
-a sibling FP-RISC checkout, `deps/fprisc/fpr`, or `fpr` on PATH in that order.
-Build on Apple Silicon with an FP-RISC compiler that supports `fpr build --embed`.
+Build on Apple Silicon. The default build uses the FP-RISC commit in
+[`fprisc.rev`](../fprisc.rev) from `deps/fprisc`. An explicit `FPR` override
+must support `fpr build --embed`.
 The bundle contains the native ExtBase/POSIX editor library and the Base/POSIX
 `qr` executable.
 
@@ -52,3 +53,11 @@ the event stream and waits for FP-RISC to return. Accepted unsaved edits are sto
 `.qrepo` directory, outside the checkpointed tree. Saving clears the recovery
 copy. The prototype does not run background sync. The sidebar respects QRepo
 ignore rules.
+
+## CI smoke test
+
+After building, run `./editor/test.sh`. It verifies the signed app and linked
+library, then uses the production Swift transport and the exact library in the
+bundle to save and checkpoint a scratch file. Separate host processes check
+that an unsaved draft survives shutdown, can be reopened and saved, and leaves
+the previous checkpoint intact. This test runs without a GUI session.

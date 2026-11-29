@@ -6,11 +6,7 @@ if [ "$(uname -s)" != Darwin ]; then
   printf '%s\n' "The SwiftUI editor requires macOS." >&2
   exit 1
 fi
-if [ -z "${FPR:-}" ]; then
-  if [ -x ../fprisc/fpr ]; then FPR=../fprisc/fpr
-  elif [ -x deps/fprisc/fpr ]; then FPR=deps/fprisc/fpr
-  else FPR=fpr; fi
-fi
+. ./fprisc-env.sh
 
 output=${1:-"$PWD/build"}
 mkdir -p "$output"
@@ -23,7 +19,7 @@ trap 'rm -rf "$scratch"' EXIT
   --link -Wl,-exported_symbol,_qrepo_editor_run -o "$scratch/libQRepoEditor.dylib"
 swiftc -swift-version 6 -parse-as-library -module-cache-path "$scratch/swift-cache" \
   -import-objc-header editor/bridge.h -L "$scratch" -lQRepoEditor \
-  -Xlinker -rpath -Xlinker @executable_path/../Frameworks editor/Editor.swift -o "$scratch/QRepoEditor"
+  -Xlinker -rpath -Xlinker @executable_path/../Frameworks editor/Transport.swift editor/Editor.swift -o "$scratch/QRepoEditor"
 
 app="$output/QRepo Editor.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"

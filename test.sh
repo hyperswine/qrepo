@@ -1,12 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-if [ -z "${FPR:-}" ]; then
-  if [ -x deps/fprisc/fpr ]; then FPR=$PWD/deps/fprisc/fpr
-  elif [ -x ../fprisc/fpr ]; then FPR=../fprisc/fpr
-  else FPR=fpr; fi
-fi
-export FPR
+. ./fprisc-env.sh
 ./build.sh
 mkdir -p build
 ./build.sh --cflag -DQREPO_TEST_FAULTS -o build/qr-fault

@@ -1,0 +1,35 @@
+name: Linked macOS editor
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  editor:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: haskell-actions/setup@v2
+        with:
+          ghc-version: '9.8.2'
+          cabal-version: '3.16.1.0'
+      - name: Install native compiler dependencies
+        run: |
+          test "$(uname -m)" = arm64
+          brew install pkgconf libgit2 libarchive curl
+          printf 'PKG_CONFIG_PATH=%s/lib/pkgconfig:%s/lib/pkgconfig:%s/lib/pkgconfig\n' \
+            "$(brew --prefix libarchive)" "$(brew --prefix libgit2)" "$(brew --prefix curl)" >> "$GITHUB_ENV"
+      - name: Build the pinned FP-RISC toolchain
+        run: ./fetch-fprisc.sh
+      - name: Build the linked editor
+        run: ./editor/build.sh
+      - name: Smoke-test save, checkpoint, and recovery
+        run: ./editor/test.sh
