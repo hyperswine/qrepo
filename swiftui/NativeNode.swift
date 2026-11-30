@@ -8,6 +8,39 @@ struct NativeInteractions {
     var write: (Node, String) -> Void = { _, _ in }
 }
 
+extension Node {
+    var toolbarActions: [Item] {
+        nodes.filter { $0.role == "toolbar" }.flatMap(\.items)
+    }
+
+    var selectedItemID: String? {
+        items.first { $0.node.selected }?.id
+    }
+
+    func selectableItem(_ id: String?, enabled: (Node) -> Bool) -> Node? {
+        guard let id, id != selectedItemID,
+              let item = items.first(where: { $0.id == id }),
+              enabled(item.node) else { return nil }
+        return item.node
+    }
+}
+
+struct NativeWindowContent: View {
+    let node: Node
+    let interactions: NativeInteractions
+
+    var body: some View {
+        NativeNode(node: node, interactions: interactions)
+            .toolbar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    ForEach(node.toolbarActions) { item in
+                        NativeNode(node: item.node, interactions: interactions)
+                    }
+                }
+            }
+    }
+}
+
 struct NativeNode: View {
     let node: Node
     let interactions: NativeInteractions
@@ -36,6 +69,27 @@ struct NativeNode: View {
                 LazyVStack(alignment: .leading, spacing: 2) { children }
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+        case ("toolbar", _):
+            EmptyView()
+        case ("selection-list", _):
+            List(selection: Binding(
+                get: { node.selectedItemID },
+                set: { id in
+                    if let item = node.selectableItem(id, enabled: interactions.enabled) {
+                        interactions.activate(item)
+                    }
+                }
+            )) {
+                ForEach(node.items) { item in
+                    Text(item.node.text)
+                        .lineLimit(2)
+                        .help(item.node.text)
+                        .disabled(!interactions.enabled(item.node))
+                        .tag(item.id)
+                }
+            }
+            .listStyle(.sidebar)
+            .accessibilityLabel(node.placeholder ?? "Items")
         case ("item", _):
             Button { interactions.activate(node) } label: {
                 Text(node.text)
@@ -110,7 +164,7 @@ struct NativeNode: View {
     }
 
     private var children: some View {
-        ForEach(node.items) { item in
+        ForEach(node.items.filter { $0.node.role != "toolbar" }) { item in
             NativeNode(node: item.node, interactions: interactions)
         }
     }

@@ -235,7 +235,7 @@ struct QRepoEditor: App {
         Window("QRepo Editor", id: "editor") {
             VStack(alignment: .leading, spacing: 0) {
                 if let frame = host.frame {
-                    NativeNode(node: frame.tree, interactions: host.interactions)
+                    NativeWindowContent(node: frame.tree, interactions: host.interactions)
                         .navigationTitle(frame.title)
                 } else if host.error == nil {
                     ProgressView("Starting QRepo Editor…").padding()
@@ -253,9 +253,13 @@ struct QRepoEditor: App {
         .defaultSize(width: 1180, height: 690)
         .commands {
             CommandGroup(replacing: .saveItem) {
-                Button("Save") { host.action("save") }
-                    .keyboardShortcut("s", modifiers: .command)
-                    .disabled(host.busy || host.error != nil || (host.frame?.dirty != true && host.pending == nil))
+                let interactions = host.interactions
+                let save = host.frame?.tree.toolbarActions.first { $0.node.action == "save" }?.node
+                Button(save.map(interactions.label) ?? "Save") {
+                    if let save { interactions.activate(save) }
+                }
+                .keyboardShortcut("s", modifiers: .command)
+                .disabled(!(save.map(interactions.enabled) ?? false))
             }
         }
     }

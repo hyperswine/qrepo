@@ -10,6 +10,16 @@ malloc-owned event at a time and borrow each frame until the callback returns.
 `project.fpr` projects the native subset of `std/view` into the JSON tree.
 Node keys preserve control identity between frames.
 
+The editor's `selection-list` role renders keyed rows in a SwiftUI sidebar.
+The selected row comes from the FP-RISC frame. Changing selection dispatches
+the row's action and argument through `NativeInteractions`. Disabled rows
+and selecting the current row leave the model alone.
+
+Use `NativeWindowContent` for a window with a toolbar. The root can contain
+a `toolbar` child with ordinary action nodes. The host places those actions in
+the window toolbar. QRepo's Save command also reads the same action node for
+its title, enabled state, and event.
+
 QRepo Editor and the counter use the same three source files. The counter
 starts from a separate linked FP-RISC program, with its own model, actions,
 and entry point. Build and run it on Apple Silicon with the pinned compiler.

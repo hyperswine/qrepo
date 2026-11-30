@@ -88,6 +88,17 @@ struct EditorSmoke {
 
         switch args[3] {
         case "save":
+            let files = role("selection-list", in: frames[1].tree)
+            let clicked = files?.selectableItem("key:notes.md", enabled: { $0.enabled })
+            precondition(clicked?.action == "open" && clicked?.argument == path)
+            let selectedFiles = role("selection-list", in: frames[2].tree)
+            precondition(selectedFiles?.selectedItemID == "key:notes.md")
+            precondition(selectedFiles?.selectableItem("key:notes.md", enabled: { $0.enabled }) == nil)
+            precondition(files?.selectableItem("key:notes.md", enabled: { _ in false }) == nil)
+            precondition(frames[2].tree.toolbarActions.map { $0.node.action } == ["save", "sync", "checkpoint"])
+            precondition(frames[2].tree.toolbarActions.map { $0.node.enabled } == [false, true, true])
+            precondition(frames[3].tree.toolbarActions.map { $0.node.enabled } == [true, false, false])
+            precondition(frames[4].tree.toolbarActions.map { $0.node.enabled } == [false, true, true])
             precondition(frames[3].dirty && frames[3].revision == 1)
             precondition(editor(frames[3].tree)?.value == saved)
             precondition(!frames[4].dirty && contents == saved)
@@ -218,6 +229,11 @@ struct EditorSmoke {
     static func action(_ name: String, in node: Node) -> Node? {
         if node.action == name { return node }
         return node.nodes.lazy.compactMap { action(name, in: $0) }.first
+    }
+
+    static func role(_ name: String, in node: Node) -> Node? {
+        if node.role == name { return node }
+        return node.nodes.lazy.compactMap { role(name, in: $0) }.first
     }
 
     static func contains(action name: String, in node: Node) -> Bool {

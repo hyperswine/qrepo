@@ -16,7 +16,7 @@ mkdir "$scratch/workspace"
 workspace=$(cd "$scratch/workspace" && pwd -P)
 swiftc -swift-version 6 -parse-as-library -module-cache-path "$scratch/swift-cache" \
   -import-objc-header editor/bridge.h -L "$frameworks" -lQRepoEditor \
-  -Xlinker -rpath -Xlinker "$frameworks" swiftui/EmbeddedTransport.swift editor/Transport.swift editor/Smoke.swift -o "$scratch/smoke"
+  -Xlinker -rpath -Xlinker "$frameworks" swiftui/EmbeddedTransport.swift editor/Transport.swift swiftui/NativeNode.swift editor/Smoke.swift -o "$scratch/smoke"
 
 "$qr" --root "$workspace" init
 printf '%s\n' '# Initial file' > "$workspace/notes.md"

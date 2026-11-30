@@ -539,9 +539,10 @@ sidebar m =
     , UI.keyed "search:{m.root}{m.remote}" (UI.input { UI.field | placeholder = "Find files" }
         [role "search", attr "native-action" "search", attr "native-value" m.search,
          attr "native-enabled" (if workspaceOpen m then "true" else "false")])
-    , UI.vstackWith UI.stack [role "scroll"]
-        (if L.isEmpty found then [UI.text UI.txt (if not (workspaceOpen m) then "Open a workspace." else "No matching Markdown files.")]
-         else L.map (fn path -> item "open" path (m.path == path) (not (dirty m)) path) found)
+    , if L.isEmpty found then
+        UI.text UI.txt (if not (workspaceOpen m) then "Open a workspace." else "No matching Markdown files.")
+      else UI.vstackWith UI.stack [role "selection-list", attr "placeholder" "Workspace Files"]
+        (L.map (fn path -> item "open" path (m.path == path) (not (dirty m)) path) found)
     ].
 
 historyPane m =
@@ -682,7 +683,9 @@ view m = UI.pageWith UI.day { UI.stack | gap = 3, pad = 4 }
       , action "chooseRemote" (canSwitch m) "Connect to Server…"
       , action "chooseFile" (m.root != "" and not (dirty m)) "Open Markdown…"
       , action "refresh" (workspaceOpen m) "Refresh"
-      , action "save" (dirty m) (if m.remote == "" then "Save" else "Publish")
+      ]
+  , UI.hstackWith UI.stack [role "toolbar"]
+      [ action "save" (dirty m) (if m.remote == "" then "Save" else "Publish")
       , action "sync" (m.root != "" and not (dirty m) and not m.recoveryOffered) "Sync"
       , action "checkpoint" (m.root != "" and m.path != "" and not (dirty m) and not (hasConflicts m)) "Checkpoint Workspace"
       ]
