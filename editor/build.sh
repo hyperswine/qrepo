@@ -22,8 +22,9 @@ swiftc -swift-version 6 -parse-as-library -module-cache-path "$scratch/swift-cac
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks swiftui/EmbeddedTransport.swift editor/Transport.swift swiftui/NativeNode.swift editor/Editor.swift -o "$scratch/QRepoEditor"
 
 app="$output/QRepo Editor.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
 install -m 644 editor/Info.plist "$app/Contents/Info.plist"
+install -m 644 editor/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 for executable in qr QRepoEditor; do
   install -m 755 "$scratch/$executable" "$app/Contents/MacOS/$executable"
 done

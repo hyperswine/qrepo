@@ -4,6 +4,8 @@
 <dict>
     <key>CFBundleExecutable</key>
     <string>QRepoEditor</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key>
     <string>cloud.cswine.qrepo.editor</string>
     <key>CFBundleName</key>
