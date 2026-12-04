@@ -1,6 +1,5 @@
 /qr
 /build/
-__pycache__/
 .qrepo/
 /vscode/*.vsix
 .env

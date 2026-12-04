@@ -10,22 +10,22 @@ malloc-owned event at a time and borrow each frame until the callback returns.
 `project.fpr` projects the native subset of `std/view` into the JSON tree.
 Node keys preserve control identity between frames.
 
-The editor's `selection-list` role renders keyed rows in a SwiftUI sidebar.
-The selected row comes from the FP-RISC frame. Changing selection dispatches
-the row's action and argument through `NativeInteractions`. Disabled rows
-and selecting the current row leave the model alone.
+QRepo Editor projects a `workspace-sidebar` containing `selection-list`
+sections into a single SwiftUI sidebar. The selected row comes from the
+FP-RISC frame. Changing selection dispatches the row's action and argument
+through `NativeInteractions`. Disabled rows and selecting the current row
+leave the model alone.
 
-Use `NativeWindowContent` for a window with a toolbar. The root can contain
-a `toolbar` child with ordinary action nodes. The host places those actions in
-the window toolbar. QRepo's Save command also reads the same action node for
-its title, enabled state, and event.
+`NativeWindowContent` hosts the editor's sidebar and detail pane in a
+`NavigationSplitView`. The toolbar and File menu read the same projected
+action nodes for their titles, availability, and events.
 
 QRepo Editor and the counter use the same three source files. The counter
 starts from a separate linked FP-RISC program, with its own model, actions,
 and entry point. Build and run it on Apple Silicon with the pinned compiler.
 
 ```sh
-./swiftui/example/build.sh
+fpr sol swiftui/example/build.sol
 ./build/counter/Counter
 ```
 
@@ -48,9 +48,8 @@ With Node, Playwright and a Chromium binary available, run the browser test
 from the checkout. Set `CHROME_BIN` if using a separately installed Chromium.
 
 ```sh
-. ./fprisc-env.sh
 mkdir -p build/counter
-"$FPR" build swiftui/example/web.fpr --system=posix --harts 2 -o build/counter/CounterWeb
+fpr build swiftui/example/web.fpr --system=posix --harts 2 -o build/counter/CounterWeb
 node swiftui/example/test_web.cjs "$PWD/build/counter/CounterWeb"
 ```
 

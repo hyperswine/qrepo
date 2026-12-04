@@ -7,6 +7,8 @@ struct Frame: Decodable, Sendable {
     let path: String
     let revision: Int
     let dirty: Bool
+    let autoSync: Bool
+    let autoSyncReady: Bool
     let effect: String
     let tree: Node
 }

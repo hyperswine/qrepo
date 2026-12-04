@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 // The worker is the sole writer. The semaphore publishes its results to main.
@@ -15,8 +16,13 @@ struct EditorSmoke {
     static let remote = "# Incoming from a peer\n"
     static let draft = "# Recovered by the linked editor\n\nUnsaved text.\n"
 
+    @MainActor
     static func main() throws {
         let args = CommandLine.arguments
+        if args.dropFirst().first == "markdown-formatting" {
+            checkMarkdownFormatting()
+            return
+        }
         if args.count == 6 && args[3] == "remote" {
             try remoteWorkspace(qr: args[1], origin: args[2], firstRevision: args[4], mode: args[5])
             return
@@ -24,7 +30,7 @@ struct EditorSmoke {
         precondition(args.count == 4, "usage: editor-smoke QR WORKSPACE save|draft|recover|sync-*")
         let qr = args[1]
         let root = args[2]
-        let path = "notes.md"
+        let path = args[3] == "plain-text" ? "notes.txt" : "notes.md"
         let workspace = Event(event: "workspace", root: root)
         let open = Event(event: "open", argument: path)
         if args[3] == "restart" {
@@ -51,13 +57,29 @@ struct EditorSmoke {
         }
         let events: [Event]
         switch args[3] {
-        case "save":
+        case "plain-text":
             events = [workspace, open, Event(event: "edit", path: path, revision: 1, text: saved),
                       Event(event: "save"), Event(event: "checkpoint")]
+        case "save":
+            events = [workspace, open, Event(event: "edit", path: path, revision: 1, text: saved),
+                      Event(event: "save"), Event(event: "checkpoint"),
+                      Event(event: "documentMode", argument: "preview"), Event(event: "documentMode", argument: "source")]
         case "draft":
             events = [workspace, open, Event(event: "edit", path: path, revision: 1, text: draft)]
         case "recover":
             events = [workspace, open, Event(event: "recoverDraft"), Event(event: "save")]
+        case "auto-off":
+            events = [workspace, open, Event(event: "autoSync")]
+        case "auto-dirty":
+            events = [workspace, open, Event(event: "toggleAutoSync"),
+                      Event(event: "edit", path: path, revision: 1, text: draft), Event(event: "autoSync")]
+        case "auto-held", "auto-pull", "auto-no-remote", "auto-conflict":
+            events = [workspace, open, Event(event: "toggleAutoSync"), Event(event: "autoSync")]
+        case "auto-push":
+            events = [workspace, open, Event(event: "toggleAutoSync"),
+                      Event(event: "edit", path: path, revision: 1, text: saved), Event(event: "save"),
+                      Event(event: "documentMode", argument: "preview"), Event(event: "autoSync"),
+                      Event(event: "toggleAutoSync")]
         case "sync-push":
             events = [workspace, open, Event(event: "edit", path: path, revision: 1, text: saved),
                       Event(event: "save"), Event(event: "sync"), Event(event: "confirmSync")]
@@ -87,6 +109,12 @@ struct EditorSmoke {
         let contents = try String(contentsOf: file, encoding: .utf8)
 
         switch args[3] {
+        case "plain-text":
+            let files = role("selection-list", in: frames[2].tree)
+            precondition(files?.selectedItemID == "key:notes.txt")
+            precondition(role("document-modes", in: frames[2].tree) == nil)
+            precondition(editor(frames[2].tree)?.placeholder == "Plain text source")
+            precondition(!frames[4].dirty && contents == saved)
         case "save":
             let files = role("selection-list", in: frames[1].tree)
             let clicked = files?.selectableItem("key:notes.md", enabled: { $0.enabled })
@@ -95,13 +123,19 @@ struct EditorSmoke {
             precondition(selectedFiles?.selectedItemID == "key:notes.md")
             precondition(selectedFiles?.selectableItem("key:notes.md", enabled: { $0.enabled }) == nil)
             precondition(files?.selectableItem("key:notes.md", enabled: { _ in false }) == nil)
-            precondition(frames[2].tree.toolbarActions.map { $0.node.action } == ["save", "sync", "checkpoint"])
-            precondition(frames[2].tree.toolbarActions.map { $0.node.enabled } == [false, true, true])
-            precondition(frames[3].tree.toolbarActions.map { $0.node.enabled } == [true, false, false])
-            precondition(frames[4].tree.toolbarActions.map { $0.node.enabled } == [false, true, true])
+            let toolbar = frames[2].tree.toolbarActions.map { $0.node.action }
+            precondition(toolbar == ["chooseWorkspace", "chooseFile", "chooseRemote", "refresh", "save", "checkpoint", "sync", "toggleAutoSync"])
+            precondition(role("workspace-sidebar", in: frames[2].tree)?.nodes.map(\.placeholder) == ["Files", "Checkpoints"])
+            precondition(role("document-modes", in: frames[2].tree)?.nodes.count == 2)
+            precondition(frames[2].tree.toolbarActions.map { $0.node.enabled } == [true, true, true, true, false, true, true, true])
+            precondition(frames[3].tree.toolbarActions.map { $0.node.enabled } == [false, false, false, true, true, false, false, true])
+            precondition(frames[4].tree.toolbarActions.map { $0.node.enabled } == [true, true, true, true, false, true, true, true])
             precondition(frames[3].dirty && frames[3].revision == 1)
             precondition(editor(frames[3].tree)?.value == saved)
             precondition(!frames[4].dirty && contents == saved)
+            precondition(role("document-modes", in: frames[6].tree)?.value == "preview")
+            precondition(role("document-modes", in: frames[7].tree)?.value == "source")
+            precondition(editor(frames[7].tree)?.value == saved)
         case "draft":
             precondition(frames[3].dirty && editor(frames[3].tree)?.value == draft)
             precondition(contents == saved, "An unsaved edit reached the working file")
@@ -109,6 +143,24 @@ struct EditorSmoke {
             precondition(contains(action: "recoverDraft", in: frames[2].tree))
             precondition(frames[3].dirty && editor(frames[3].tree)?.value == draft)
             precondition(!frames[4].dirty && contents == draft)
+        case "auto-off":
+            precondition(!frames[3].autoSync && !frames[3].autoSyncReady)
+        case "auto-dirty":
+            precondition(frames[3].autoSyncReady && frames[5].dirty && !frames[5].autoSyncReady)
+        case "auto-held":
+            precondition(hasText("Auto Sync held", in: frames[4].tree))
+        case "auto-no-remote":
+            precondition(hasText("waiting for a configured remote", in: frames[4].tree))
+        case "auto-conflict":
+            precondition(frames[4].autoSync && !frames[4].autoSyncReady)
+        case "auto-pull":
+            precondition(contents == remote && editor(frames[4].tree)?.value == remote)
+            precondition(hasText("Synced (fast-forward).", in: frames[4].tree))
+        case "auto-push":
+            precondition(frames[5].effect == "workspaceSaved")
+            precondition(frames[7].effect == "syncFinished" && hasText("Synced (checkpointed, pushed).", in: frames[7].tree))
+            precondition(role("document-modes", in: frames[7].tree)?.value == "preview")
+            precondition(!frames[8].autoSync && contents == saved)
         case "sync-push":
             precondition(hasText("Review Sync", in: frames[5].tree))
             precondition(hasText("Modified · notes.md", in: frames[5].tree))
@@ -152,6 +204,26 @@ struct EditorSmoke {
             precondition(frames.last?.effect == "syncFinished", "Swift never received the sync acknowledgement")
         }
         print("Linked editor \(args[3]): PASS")
+    }
+
+    @MainActor
+    static func checkMarkdownFormatting() {
+        let tick = "\u{60}"
+        let source = "# Heading\n\n🌿 **bold** and [link](https://example.com)\n" +
+            tick + tick + tick + "\n**literal**\n" + tick + tick + tick + "\n"
+        let storage = NSTextStorage(string: source)
+        let hidden = MarkdownFormatting.apply(to: storage, inline: true)
+        let offsets = source as NSString
+        let bold = offsets.range(of: "**bold**")
+        let link = offsets.range(of: "[link](https://example.com)")
+        let code = offsets.range(of: "**literal**")
+        precondition(storage.string.utf8.elementsEqual(source.utf8))
+        precondition(hidden.contains(0) && hidden.contains(bold.location) && !hidden.contains(bold.location + 2))
+        precondition(hidden.contains(link.location) && hidden.contains(NSMaxRange(link) - 1))
+        precondition(!hidden.contains(code.location))
+        precondition(MarkdownFormatting.apply(to: storage, inline: false).isEmpty)
+        precondition(storage.string == source)
+        print("Inline Markdown preserves source and styles syntax: PASS")
     }
 
     static func run(qr: String, events: [Event]) throws -> [Frame] {
@@ -204,7 +276,12 @@ struct EditorSmoke {
         precondition(frames.count == 8 && frames[1].effect == "pickRemote")
         precondition(frames[2].root.isEmpty && frames[2].remote == origin && frames[3].path == path)
         precondition(action("sync", in: frames[3].tree)?.enabled == false)
+        precondition(action("toggleAutoSync", in: frames[3].tree)?.enabled == false)
         precondition(hasText("Page fixture 29", in: frames[4].tree))
+        precondition(editor(frames[4].tree) == nil)
+        let sidebar = role("workspace-sidebar", in: frames[4].tree)
+        precondition(sidebar?.nodes.first(where: { $0.placeholder == "Checkpoints" })?.selectedItemID == "key:\(firstRevision)")
+        precondition(contains(action: "workingDraft", in: frames[4].tree))
         let opened = mode == "stale" ? "Newer than the history view\n" : "Peer advanced after editor opened\n"
         precondition(editor(frames[5].tree)?.value == opened)
         precondition(frames[6].dirty && editor(frames[7].tree)?.value == saved)

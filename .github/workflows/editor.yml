@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+env:
+  FPRISC_VERSION: 0.18.0
+  FPRISC_SHA256: ab88bfc7a15b4c5a43c07f055213993b319c0adda2ca3f558454ad72883f6182
+
 jobs:
   editor:
     runs-on: macos-15
@@ -17,21 +21,20 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: haskell-actions/setup@v2
-        with:
-          ghc-version: '9.8.2'
-          cabal-version: '3.16.1.0'
-      - name: Install native compiler dependencies
+      - name: Install the FP-RISC release fpr.toml pins
         run: |
           test "$(uname -m)" = arm64
-          brew install pkgconf libgit2 libarchive curl
-          printf 'PKG_CONFIG_PATH=%s/lib/pkgconfig:%s/lib/pkgconfig:%s/lib/pkgconfig\n' \
-            "$(brew --prefix libarchive)" "$(brew --prefix libgit2)" "$(brew --prefix curl)" >> "$GITHUB_ENV"
-      - name: Build the pinned FP-RISC toolchain
-        run: ./fetch-fprisc.sh
+          archive="fprisc-$FPRISC_VERSION-macos-arm64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/hyperswine/fprisc/releases/download/v$FPRISC_VERSION/$archive"
+          echo "$FPRISC_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/fprisc-$FPRISC_VERSION-macos-arm64/bin" >> "$GITHUB_PATH"
       - name: Build the linked editor
-        run: ./editor/build.sh
+        run: fpr sol editor/build.sol
       - name: Smoke-test editor and workspace workflows
-        run: ./editor/test.sh
+        run: fpr sol editor/test.sol
       - name: Build and smoke-test the reusable SwiftUI host with the counter
-        run: ./swiftui/example/build.sh
+        run: fpr sol swiftui/example/build.sol
+      - name: CLI suite
+        run: fpr sol test.sol

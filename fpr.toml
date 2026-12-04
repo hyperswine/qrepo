@@ -1,0 +1,4 @@
+# The FP-RISC release QRepo's Sol scripts and builds use, through the fprmeta
+# launcher (`fprmeta install 0.18.0`). fprisc.rev names the same commit.
+[toolchain]
+fpr = "=0.18.0"

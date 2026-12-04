@@ -1,0 +1,352 @@
+# tests/check.sol -- Disposable-repository integration tests; no changes to
+# real workspaces. Ported from the former check.py.
+#
+# Usage:
+#   fpr sol tests/check.sol
+#   QR=/path/to/qr QR_FAULT=/path/to/qr-fault fpr sol tests/check.sol
+
+H = use "harness".
+J = use "std/jsondoc".
+L = use "std/list".
+O = use "std/order".
+
+# A second managed temp dir (the Python's nested "qrepo-outside-" dirs).
+Outside = Coeffect String.
+
+# ---- process helpers (30 s timeout, as check.py's subprocess calls) ---------
+
+shRun : String -> List String -> ProcessResult | effect H.Process.
+shRun script args =
+  case perform H.Process.run (ProcessSpec ("/bin/sh" :: "-c" :: script :: "sh" :: args) "" [] "" 30000) of
+    Ok res -> res
+  | Err msg -> error "sh {script}: {msg}".
+
+shOk script args =
+  ProcessResult status out err = shRun script args;
+  if status == 0 then out else error "sh {script} {args} exited {status}: {out}{err}".
+
+# command(root, *args, ok=...): stdout + stderr, exit status checked
+command : String -> List String -> Bool -> String | coeffect H.QrBin | effect H.Process.
+command root argv ok =
+  qr = get H.QrBin;
+  case perform H.Process.run (ProcessSpec (qr :: "--root" :: root :: argv) "" [] "" 30000) of
+    Ok (ProcessResult status out err) ->
+      if (status == 0) == ok then out + err
+      else error "{argv}: exit {status}\n{out}\n{err}"
+  | Err msg -> error "qr {argv}: {msg}".
+
+cmdOk root argv = command root argv True.
+cmdFail root argv = command root argv False.
+
+# command(root, *args, raw=True): the exact stdout bytes. Proc.runNow decodes
+# stdout as UTF-8, so binary output goes through a file.
+commandRaw root argv =
+  qr = get H.QrBin;
+  outFile = "{root}.raw-stdout";
+  _ = shOk "out=$1; shift; exec \"$@\" > \"$out\"" (outFile :: qr :: "--root" :: root :: argv);
+  bytes = readFileBytes outFile;
+  _ = H.rmFile outFile;
+  bytes.
+
+# ---- byte helpers ------------------------------------------------------------
+
+utf8 s = unwrap (Utf8.encode s).
+
+# writeBytes is queued until the statement commits, which would refuse the
+# later Proc.runNow calls; a write stream lands now.
+writeBytesNow : String -> Bytes -> Unit.
+writeBytesNow path bytes =
+  w = unwrap (Stream.openWrite path 65536);
+  (r, w2) = Stream.writeChunk bytes w;
+  _ = unwrap (Stream.closeWrite w2);
+  unwrap r.
+
+# readBytes keeps a snapshot for the statement, so a file read twice would
+# answer its first contents; a read stream sees the disk now.
+readFileBytes : String -> Bytes.
+readFileBytes path =
+  r = unwrap (Stream.openRead path 65536);
+  (chunks, r2) = Stream.foldChunks (fn acc chunk -> chunk :: acc) [] r;
+  _ = unwrap (Stream.closeRead r2);
+  Bytes.concat (L.reverse (unwrap chunks)).
+
+# ---- repository readers ------------------------------------------------------
+
+objectOf : String -> String -> String -> Bytes.
+objectOf root oid kind =
+  raw = readFileBytes "{root}/.qrepo/objects/{oid}";
+  _ = H.assertTrue (Hex.encode (Sha256.bytes raw) == oid) "object {oid} hashes to its name";
+  prefix = utf8 (kind + "\n");
+  n = Bytes.len prefix;
+  _ = H.assertTrue (Bytes.len raw >= n and unwrap (Bytes.slice 0 n raw) == prefix) "object {oid} is a {kind}";
+  unwrap (Bytes.slice n (Bytes.len raw - n) raw).
+
+parseJson label raw =
+  case J.parse raw of
+    Ok doc -> doc
+  | Err why -> error "invalid JSON from {label}: {why} (raw: {raw})".
+
+jGet k j = case J.get k j of Ok v -> v | Err _ -> J.JNull.
+jStr k j = case jGet k j of J.JStr s -> s | _ -> "".
+jHas k j = case J.get k j of Ok _ -> True | Err _ -> False.
+jStrs v = case v of J.JArr xs -> List.map (fn x -> case x of J.JStr s -> s | _ -> "") xs | _ -> error "expected an array".
+
+record root oid = parseJson "commit {oid}" (unwrap (Utf8.decode (objectOf root oid "commit"))).
+tree root oid = parseJson "tree of {oid}" (unwrap (Utf8.decode (objectOf root (jStr "root_state" (record root oid)) "tree"))).
+
+# Order-insensitive JSON comparison, like comparing Python dicts. The merge
+# cases hold one level of keys over scalars, so sorting the top-level keys is
+# enough (a recursive version would have to be marked unsafe).
+canon j =
+  case j of
+    J.JObj kvs -> J.JObj (L.sortBy O.string (fn kv -> (case kv of (k, _) -> k)) kvs)
+  | other -> other.
+
+# ---- Stage 1: snapshots ------------------------------------------------------
+
+contentsText = "hello café 🌱\n".
+
+binaryList = (r = List.range 0 255; List.append r (List.append r r)).
+
+stageSnapshots root =
+  _ = cmdOk root ["init"];
+  _ = cmdFail root ["init"];
+  contents = utf8 contentsText;
+  _ = writeNow "{root}/a.txt" contentsText;
+  _ = writeNow "{root}/same.txt" contentsText;
+  _ = H.mkdirAll "{root}/sub";
+  _ = writeNow "{root}/sub/x.txt" "nested\n";
+  binary = unwrap (Bytes.fromList binaryList);
+  _ = writeBytesNow "{root}/binary" binary;
+  _ = cmdOk root ["commit", "first"];
+  first = H.head root;
+  t = tree root first;
+  _ = H.assertTrue (jGet "a.txt" t == jGet "same.txt" t) "identical files share a blob";
+  _ = H.assertTrue (objectOf root (jStr "a.txt" t) "blob" == contents) "a.txt blob";
+  _ = H.assertTrue (objectOf root (jStr "binary" t) "blob" == binary) "binary blob";
+  _ = H.assertTrue (commandRaw root ["show", "HEAD", "binary"] == binary) "show binary";
+  _ = H.assertTrue (commandRaw root ["show", "HEAD", "a.txt"] == contents) "show a.txt";
+  _ = H.assertTrue (jStrs (jGet "parents" (record root first)) == []) "first commit has no parents";
+  _ = H.assertTrue (Str.contains "clean" (cmdOk root ["status"])) "clean after first commit";
+  _ = cmdOk root ["tag", "v1"];
+  _ = cmdFail root ["tag", "v1"];
+  _ = writeNow "{root}/a.txt" "updated\n";
+  _ = H.rmFile "{root}/same.txt";
+  s = cmdOk root ["status"];
+  _ = H.assertTrue (Str.contains "M a.txt" s and Str.contains "D same.txt" s) "status lists changes: {s}";
+  _ = H.assertTrue (Str.contains "updated" (cmdOk root ["diff"])) "diff shows the edit";
+  _ = cmdFail root ["restore", "v1", "a.txt"];
+  _ = cmdOk root ["restore", "v1", "a.txt", "--force"];
+  _ = H.assertTrue (readFileBytes "{root}/a.txt" == contents) "forced restore of a.txt";
+  _ = cmdFail root ["restore", "v1", "../outside", "--force"];
+  _ = cmdOk root ["commit", "remove duplicate"];
+  second = H.head root;
+  _ = H.assertTrue (jStrs (jGet "parents" (record root second)) == [first]) "second commit's parent";
+  hist = cmdOk root ["history"];
+  _ = H.assertTrue (Str.contains first hist and Str.contains second hist) "history lists both commits";
+  _ = cmdFail root ["commit", "unchanged"];
+  _ = H.assertTrue (H.head root == second) "refused commit leaves HEAD";
+  _ = writeNow "{root}/binary" "changed";
+  _ = cmdOk root ["restore", "v1", "binary", "--force"];
+  _ = H.assertTrue (readFileBytes "{root}/binary" == binary) "forced restore of binary";
+  _ = H.mkdirAll "{root}/ignored";
+  _ = writeNow "{root}/ignored/data" "skip";
+  _ = cmdOk root ["ignore", "ignored/"];
+  _ = cmdOk root ["commit", "ignore directory"];
+  _ = H.assertTrue (not (jHas "ignored/data" (tree root (H.head root)))) "ignored file not in tree";
+  # ignored directories must actually be pruned
+  _ = shOk "ln -s \"$1\" \"$1/ignored/loop\"" [root];
+  _ = H.assertTrue (Str.contains "clean" (cmdOk root ["status"])) "pruned ignored loop";
+  print "Snapshots, binary/Unicode, deduplication, tags, history, restore and pruning: PASS".
+
+# ---- Stage 2: filesystem safety ----------------------------------------------
+
+# Forced restore through a symlinked parent is refused.
+traversal root =
+  out = get Outside;
+  _ = writeNow "{out}/x.txt" "untouched";
+  _ = shOk "ln -s \"$1\" \"$2/sub\"" [out, root];
+  _ = cmdFail root ["restore", "v1", "sub/x.txt", "--force"];
+  _ = H.assertTrue (readNow "{out}/x.txt" == "untouched") "outside file untouched";
+  H.rmFile "{root}/sub".
+
+# Ref publication replaces an inode, never truncates a hardlinked outside file.
+hardlink root =
+  outside = "{get Outside}/ref";
+  old = H.head root;
+  _ = writeNow outside old;
+  _ = H.rmFile "{root}/.qrepo/HEAD";
+  _ = shOk "ln \"$1\" \"$2\"" [outside, "{root}/.qrepo/HEAD"];
+  _ = writeNow "{root}/new" "new";
+  _ = cmdOk root ["commit", "hardlink safety"];
+  H.assertTrue (readNow outside == old and H.head root != old) "hardlinked ref replaced, not truncated".
+
+# Run qr in a child process, its output discarded and its status passed on.
+qrChild root argv =
+  qr = get H.QrBin;
+  unwrap (Child.open ("/bin/sh" :: "-c" :: "\"$@\" >/dev/null 2>&1; s=$?; echo done; exit $s" :: "sh" :: qr :: "--root" :: root :: argv)).
+
+# QRepo processes serialize: one winner, one unchanged refusal.
+concurrency root =
+  _ = writeNow "{root}/new" "race";
+  c1 = qrChild root ["commit", "concurrent 1"];
+  c2 = qrChild root ["commit", "concurrent 2"];
+  s1 = unwrap (Child.wait 30000 c1);
+  s2 = unwrap (Child.wait 30000 c2);
+  codes = L.sortBy O.int (fn x -> x) [s1, s2];
+  H.assertTrue (codes == [0, 1]) "concurrent commits exit {codes}".
+
+lockHolderScript = "use Fcntl qw(:flock); open(my $f, '+<', $ARGV[0]) or die $!; flock($f, LOCK_EX) or die $!; $| = 1; print \"locked\\n\"; my $l = <STDIN>; flock($f, LOCK_UN); exit 0".
+
+# Another holder of command.lock must block all repository access.
+locking root =
+  holder = unwrap (Child.open ["perl", "-e", lockHolderScript, "{root}/.qrepo/command.lock"]);
+  (ready, holder2) = Child.expect "locked\n" 10000 holder;
+  _ = unwrap ready;
+  p = qrChild root ["status"];
+  (early, p2) = Child.read 64 150 p;
+  # nothing within 150 ms (not "done", not end of output) means still blocked
+  stillRunning = case early of
+    Ok seen -> Bytes.len seen == 0
+  | Err _ -> False;
+  released = unwrap (Child.wait 10000 holder2);
+  status = unwrap (Child.wait 10000 p2);
+  _ = H.assertTrue stillRunning "status blocks while command.lock is held";
+  _ = H.assertTrue (released == 0) "lock holder exited cleanly";
+  H.assertTrue (status == 0) "status after the lock is released exits {status}".
+
+invalidNameScript = "my $p = $ARGV[0] . \"/invalid-\\xff\"; if ($ARGV[1] eq 'rm') \{ unlink($p) or die $!; exit 0 } if (open(my $f, '>', $p)) \{ close $f; print \"created\"; exit 0 } if ($!\{EILSEQ}) \{ print \"refused\"; exit 0 } die \"$!\"".
+
+invalidName root =
+  case perform H.Process.run (ProcessSpec ["perl", "-e", invalidNameScript, root, "create"] "" [] "" 30000) of
+    Ok (ProcessResult 0 "refused" _) -> print "Host filesystem already refuses invalid UTF-8 filenames"
+  | Ok (ProcessResult 0 "created" _) ->
+      _ = cmdFail root ["status"];
+      (case perform H.Process.run (ProcessSpec ["perl", "-e", invalidNameScript, root, "rm"] "" [] "" 30000) of
+          Ok (ProcessResult 0 _ _) -> Unit
+        | Ok (ProcessResult code out err) -> error "removing the invalid name exited {code}: {out}{err}"
+        | Err msg -> error msg)
+  | Ok (ProcessResult code out err) -> error "creating an invalid UTF-8 name exited {code}: {out}{err}"
+  | Err msg -> error msg.
+
+stageSafety root =
+  # What is not versioned is skipped and said; it does not stop the scan, and
+  # a link is never followed into what it names.
+  _ = shOk "ln -s /tmp \"$1/escape\"" [root];
+  s = cmdOk root ["status"];
+  _ = H.assertTrue (Str.contains "skipped (not versioned): escape" s and Str.contains "clean" s) "symlink skipped: {s}";
+  _ = H.rmFile "{root}/escape";
+  _ = shOk "mkfifo \"$1/pipe\"" [root];
+  s2 = cmdOk root ["status"];
+  _ = H.assertTrue (Str.contains "skipped (not versioned): pipe" s2 and Str.contains "clean" s2) "fifo skipped: {s2}";
+  _ = H.rmFile "{root}/pipe";
+  # Parent traversal/symlink refusal during a forced restore.
+  _ = shOk "rm \"$1/sub/x.txt\" && rmdir \"$1/sub\"" [root];
+  _ = case with managed (H.tempDir "qrepo-outside") as Outside in { traversal root } of
+    Ok _ -> Unit
+  | Err why -> error "traversal: {why}";
+  _ = cmdOk root ["restore", "v1", "sub/x.txt", "--force"];
+  _ = H.assertTrue (readNow "{root}/sub/x.txt" == "nested\n") "restored sub/x.txt";
+  _ = case with managed (H.tempDir "qrepo-outside") as Outside in { hardlink root } of
+    Ok _ -> Unit
+  | Err why -> error "hardlink: {why}";
+  _ = concurrency root;
+  _ = locking root;
+  _ = invalidName root;
+  current = H.head root;
+  _ = appendNow "{root}/.qrepo/objects/{current}" " ";
+  _ = cmdFail root ["history"];
+  _ = cmdFail root ["commit", "corrupt"];
+  _ = H.assertTrue (H.head root == current) "corrupt object leaves HEAD";
+  print "Symlinks, special files, hardlinks, traversal, locking, concurrency, integrity: PASS".
+
+# ---- Stage 3: JSON merge -----------------------------------------------------
+
+writeJson root name value = writeNow "{root}/{name}" (J.render value).
+
+mergeOk root b l r expected =
+  _ = writeJson root "b" b;
+  _ = writeJson root "l" l;
+  _ = writeJson root "r" r;
+  out = cmdOk root ["merge-json", "b", "l", "r"];
+  H.assertTrue (canon (parseJson "merge-json" out) == canon expected) "merge-json gave {out}, expected {J.render expected}".
+
+mergeFail root b l r =
+  _ = writeJson root "b" b;
+  _ = writeJson root "l" l;
+  _ = writeJson root "r" r;
+  _ = cmdFail root ["merge-json", "b", "l", "r"];
+  Unit.
+
+obj kvs = J.JObj (List.map (fn kv -> (case kv of (k, v) -> (k, J.JNum v))) kvs).
+
+stageMerge root =
+  _ = cmdOk root ["init"];
+  base = obj [("a", 1), ("b", 1)];
+  left = obj [("a", 2), ("b", 1)];
+  right = obj [("a", 1), ("b", 2)];
+  _ = mergeOk root base left right (obj [("a", 2), ("b", 2)]);
+  _ = mergeFail root base left (obj [("a", 3), ("b", 1)]);
+  _ = mergeFail root base (obj [("b", 1)]) left;
+  _ = mergeOk root (J.JObj []) (J.JObj [("x", J.JNull)]) (J.JObj []) (J.JObj [("x", J.JNull)]);
+  _ = mergeOk root base left left left;
+  _ = mergeFail root (J.JArr []) (J.JArr [J.JNum 1]) (J.JArr [J.JNum 2]);
+  print "Recursive JSON merge, conflicts, null/absence, atomic arrays: PASS".
+
+# ---- Stage 4: crash injection ------------------------------------------------
+
+crashAt faultQr stage =
+  root = get H.Repo;
+  _ = cmdOk root ["init"];
+  _ = writeNow "{root}/a" "old";
+  _ = cmdOk root ["commit", "old"];
+  old = H.head root;
+  _ = writeNow "{root}/a" "new";
+  spec = ProcessSpec [faultQr, "--root", root, "commit", "new"] "" [("QREPO_FAULT", "{stage}:.qrepo/HEAD")] "" 30000;
+  _ = case perform H.Process.run spec of
+    Ok (ProcessResult 86 _ _) -> Unit
+  | Ok (ProcessResult code out err) -> error "fault {stage}: exit {code} (expected 86): {out}{err}"
+  | Err msg -> error "fault {stage}: {msg}";
+  new = H.head root;
+  _ = H.assertTrue ((new == old) == (stage == "before")) "HEAD after death {stage} publication";
+  t = tree root new;
+  want = if stage == "before" then "old" else "new";
+  _ = H.assertTrue (objectOf root (jStr "a" t) "blob" == utf8 want) "tree after death {stage} publication";
+  _ = cmdOk root ["history"];
+  if stage == "before" then (_ = cmdOk root ["commit", "retry"]; Unit) else Unit.
+
+stageCrash faultQr =
+  _ = List.each (fn stage ->
+        (case with managed (H.tempDir "qrepo-crash-test") as H.Repo in { crashAt faultQr stage } of
+            Ok _ -> Unit
+          | Err why -> error "crash test {stage}: {why}")) ["before", "after"];
+  print "Process death immediately before/after HEAD publication: PASS".
+
+faultQrPath _ =
+  case unwrap (Env.get "QR_FAULT") of
+    EnvText value -> value
+  | EnvMissing -> "".
+
+# ---- main --------------------------------------------------------------------
+
+>!
+  qr = H.defaultQr Unit;
+  with qr as H.QrBin in
+    handle H.Process.run spec -> H.liveProcess spec in {
+      _ = case with managed (H.tempDir "qrepo-native-test") as H.Repo in {
+        root = get H.Repo;
+        _ = stageSnapshots root;
+        stageSafety root
+      } of
+        Ok _ -> Unit
+      | Err why -> error "native test failed: {why}";
+      _ = case with managed (H.tempDir "qrepo-merge-test") as H.Repo in {
+        stageMerge (get H.Repo)
+      } of
+        Ok _ -> Unit
+      | Err why -> error "merge test failed: {why}";
+      _ = print "Native QRepo integration: PASS";
+      faultQr = faultQrPath Unit;
+      if faultQr != "" then stageCrash faultQr
+      else print "Crash injection skipped (set QR_FAULT to the test-only binary)"
+    }.

@@ -202,20 +202,27 @@ Editors may pin with `--expect LOCAL REMOTE` on `resolve` and `commit-merge`.
 
 ## Development
 
+Every build and test script is Sol, run from the repository root with the
+FP-RISC release that `fpr.toml` pins (exactly 0.18.0; `fprmeta install 0.18.0`).
+
 ```sh
-./fetch-fprisc.sh                 # builds the compiler at fprisc.rev into deps/fprisc (slow, network)
-./build.sh                        # ./qr, about 50 s
-./test.sh                         # rebuilds, then the full suite, loopback servers only
-FPR=/path/to/fpr ./build.sh       # any other compiler, which must be near the pin
+fpr sol build.sol                 # ./qr, about 35 s
+fpr sol test.sol                  # rebuilds, then the full suite, loopback servers only
+FPR=/path/to/fpr fpr sol build.sol   # any other compiler, which must be near the pin
+fpr sol fetch-fprisc.sol          # optional: the compiler at fprisc.rev in deps/fprisc (slow, network)
 ```
 
-- `FPRISC_URL=/path/to/fprisc ./fetch-fprisc.sh` fetches the pin from a local
-  checkout. `fprisc-env.sh` refuses a `deps/fprisc` that is dirty or off the pin.
+- `fprisc-env.sol` picks the compiler: `FPR`, else `deps/fprisc` when it is at
+  `fprisc.rev` and clean, else the `fpr.toml` release. `fprisc.rev` and the pin
+  name the same commit. `FPRISC_URL=/path/to/fprisc fpr sol fetch-fprisc.sol`
+  fetches the pin from a local checkout.
 - In a sandbox set `HOME` and `XDG_CACHE_HOME` so compiler caches stay out of the real home.
-- `test.sh` also builds `build/qr-fault` (`-DQREPO_TEST_FAULTS`) to kill the
-  process around HEAD publication. Single suites: `python3 tests/check.py`,
-  `remote.py`, `fixes.py`, `sync.py`, `textsync.py` (set `QR_FAULT`).
-  `tests/workspace_api.py` is **not** run by `test.sh`.
+- `test.sol` also builds `build/qr-fault` (`-DQREPO_TEST_FAULTS`) to kill the
+  process around HEAD publication. Single suites: `fpr sol tests/check.sol`,
+  `remote.sol`, `fixes.sol`, `sync.sol`, `textsync.sol` (set `QR_FAULT`; `QR`
+  defaults to `./qr`). They share `tests/harness.sol`. `tests/workspace_api.sol`
+  runs from `editor/test.sol`, not `test.sol`. There is no Python or shell
+  script in the tree; keep it that way.
 - Layout: `qr.fpr` commands (the `commands` string and `dispatch` near the end,
   keep them in step), `text.fpr` diff3 and blame, `merge.fpr` JSON merge,
   `posix.c` no-follow file access, hashing, streaming, `vscode/` extension,

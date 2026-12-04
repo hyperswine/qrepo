@@ -32,13 +32,13 @@ Conflicts = { local : String, remote : String, files : List ConflictFile, resolv
 SyncReview = { token : String, remoteKnown : Bool, remoteHead : String, state : String,
                conflicts : Bool, changes : List J.Json, outgoing : List Entry }.
 Model = { root : String, remote : String, remoteRevision : String, path : String, draft : String, saved : String,
-          revision : Int, status : String, listing : Listing,
-          historical : String, historicalText : String, previewError : String,
+          revision : Int, status : String, listing : Listing, autoSync : Bool,
+          documentMode : String, historical : String, historicalText : String, previewError : String,
           search : String, onlyFile : Bool, diffMode : Bool, confirmRestore : Bool,
           recovery : Recovery, recoveryOffered : Bool, conflicts : Conflicts, review : O.Option SyncReview }.
 Msg = Type (ChooseWorkspace | ChooseRemote | Remote String | ChooseFile | Workspace String | Open String
-          | Edit String Int String | Save | Checkpoint | Sync | ConfirmSync | CancelSync | Invalid String
-          | Refresh | ConfirmRemoteRefresh | Preview String | WorkingDraft | ToggleDiff
+          | Edit String Int String | Save | Checkpoint | Sync | ToggleAutoSync | AutoSync | ConfirmSync | CancelSync | Invalid String
+          | Refresh | ConfirmRemoteRefresh | DocumentMode String | Preview String | WorkingDraft | ToggleDiff
           | Search String | FilterHistory | MoreHistory
           | RequestRestore | CancelRestore | Restore
           | RecoverDraft | DismissRecovery | RecoveryWritten String
@@ -46,7 +46,7 @@ Msg = Type (ChooseWorkspace | ChooseRemote | Remote String | ChooseFile | Worksp
           | WorkspaceOpened String Listing | MarkdownOpened String String Recovery Listing | MarkdownSaved String
           | ListingLoaded Listing | PageLoaded Bool Page | Checkpointed String Listing | Previewed String (Result String String)).
 Cmd = Type (Idle | PickWorkspace | PickRemote | ConnectRemote String | ConfirmRefresh | PickFile | VerifyWorkspace String
-          | ReadMarkdown String | WriteMarkdown String | MakeCheckpoint | ReviewSync | SyncWorkspace String | ReadListing | ReadPreview String
+          | ReadMarkdown String | WriteMarkdown String | MakeCheckpoint | ReviewSync | SyncWorkspace String | SyncAutomatically | ReadListing | ReadPreview String
           | ReadConflict String | ApplyResolution String | FinishMerge
           | ReadPage Bool Bool | PersistDraft | ClearRecovery).
 
@@ -63,8 +63,8 @@ emptyListing = { files = [], page = emptyPage, problem = "" }.
 limit = 262144.
 init : Unit -> Model .
 init u = { root = "", remote = "", remoteRevision = "", path = "", draft = "", saved = "", revision = 0,
-           status = "Open a QRepo workspace to begin.", listing = emptyListing,
-           historical = "", historicalText = "", previewError = "", search = "", onlyFile = False,
+           status = "Open a QRepo workspace to begin.", listing = emptyListing, autoSync = False,
+           documentMode = "inline", historical = "", historicalText = "", previewError = "", search = "", onlyFile = False,
            diffMode = False, confirmRestore = False, recovery = emptyRecovery, recoveryOffered = False, conflicts = emptyConflicts, review = O.None }.
 
 workspaceOpen m = m.root != "" or m.remote != "".
@@ -99,6 +99,10 @@ update Sync m =
   if m.root == "" then (m, Idle)
   else if dirty m or m.recoveryOffered then (note m "Save or resolve the open draft before syncing.", Idle)
   else ({ m | confirmRestore = False }, ReviewSync).
+update ToggleAutoSync m =
+  if m.root == "" then (m, Idle)
+  else ({ m | autoSync = not m.autoSync }, Idle).
+update AutoSync m = (m, if autoSyncReady m then SyncAutomatically else Idle).
 update ConfirmSync m =
   if not (canSwitch m) then (note { m | review = O.None } "Save or resolve the open draft before syncing.", Idle)
   else (case m.review of
@@ -124,6 +128,9 @@ update Refresh m =
     else (m, ConnectRemote m.remote)
   else (m, if m.root == "" then Idle else ReadListing).
 update ConfirmRemoteRefresh m = (m, if m.remote != "" then ConnectRemote m.remote else Idle).
+update (DocumentMode mode) m =
+  if isMarkdown m.path and L.member mode ["inline", "source", "preview"] then ({ m | documentMode = mode }, Idle)
+  else (m, Idle).
 update (Preview id) m =
   (m, if m.path != "" and L.any (fn e -> e.id == id) m.listing.page.history then ReadPreview id else Idle).
 update WorkingDraft m =
@@ -146,12 +153,12 @@ update DismissRecovery m = (m, if m.recoveryOffered and not (dirty m) then Clear
 update (RecoveryWritten raw) m =
   ({ m | recovery = { m.recovery | raw = raw }, recoveryOffered = False }, Idle).
 update (WorkspaceOpened root listing) m =
-  ({ init Unit | root = root, revision = m.revision, listing = listing, status = "Choose a Markdown file." }, Idle).
+  ({ init Unit | root = root, revision = m.revision, listing = listing, status = "Choose a text file." }, Idle).
 update (MarkdownOpened path text recovery listing) m =
   recovered = recovery.raw != "" and recovery.text != text;
   ({ m | path = path, draft = text, saved = text, status = "Opened {path}", listing = listing,
          conflicts = { m.conflicts | reviewing = False },
-         historical = "", historicalText = "", previewError = "", diffMode = False, confirmRestore = False,
+         documentMode = "inline", historical = "", historicalText = "", previewError = "", diffMode = False, confirmRestore = False,
          recovery = recovery, recoveryOffered = recovered }, Idle).
 update (MarkdownSaved text) m =
   ({ m | draft = text, saved = text, status = "Saved {m.path}", confirmRestore = False }, Idle).
@@ -159,12 +166,16 @@ update (ListingLoaded listing) m = ({ m | listing = listing }, Idle).
 update (PageLoaded filtered page) m = ({ m | onlyFile = filtered, listing = { m.listing | page = page, problem = "" } }, Idle).
 update (Checkpointed summary listing) m = ({ m | status = summary, listing = listing }, Idle).
 update (Previewed id (Ok text)) m =
-  ({ m | historical = id, historicalText = text, previewError = "", confirmRestore = False }, Idle).
+  ({ m | historical = id, historicalText = text, previewError = "", confirmRestore = False,
+         conflicts = { m.conflicts | reviewing = False } }, Idle).
 update (Previewed id (Err why)) m =
-  ({ m | historical = id, historicalText = "", previewError = why, confirmRestore = False }, Idle).
+  ({ m | historical = id, historicalText = "", previewError = why, confirmRestore = False,
+         conflicts = { m.conflicts | reviewing = False } }, Idle).
 
 hasConflicts m = not (L.isEmpty m.conflicts.files) or m.conflicts.problem != "".
 canSwitch m = not (dirty m) and not m.recoveryOffered.
+autoSyncReady m = m.autoSync and m.root != "" and canSwitch m and not (hasConflicts m) and
+                  not m.confirmRestore and (case m.review of O.None -> True | _ -> False).
 resolved path m = L.any (fn candidate -> candidate == path) m.conflicts.resolved.
 canCommitMerge m = canSwitch m and m.conflicts.problem == "" and not (L.isEmpty m.conflicts.files) and
                    not (L.any (fn c -> not (resolved c.path m)) m.conflicts.files).
@@ -183,12 +194,16 @@ inRepo root work =
 
 smallText path = case Qfs.size path of
     Err why -> Err why
-  | Ok n -> if n > limit then Err "Markdown files are limited to 256 KiB."
+  | Ok n -> if n > limit then Err "Text files are limited to 256 KiB."
             else case Qfs.read path of
                 Err why -> Err why
               | Ok s -> if strlen s <= limit and Qfs.isUtf8 s then Ok s else Err "Expected UTF-8 text up to 256 KiB.".
 
-validPath path = (S.endsWith ".md" path or S.endsWith ".markdown" path) and
+isMarkdown path =
+  suffix = S.toLower path;
+  S.endsWith ".md" suffix or S.endsWith ".markdown" suffix.
+
+validPath path = (isMarkdown path or S.endsWith ".txt" (S.toLower path)) and
   not (L.any (fn p -> p == "" or p == "." or p == ".." or p == ".qrepo" or S.startsWith ".qr-tmp-" p) (S.split "/" path)).
 
 repoFormat u = case smallText ".qrepo/config.json" of
@@ -276,7 +291,7 @@ finishSave m text =
 
 readPreview qr root path id = case runQr qr root ["show", id, path, "--max-bytes", str limit] of
     Err why -> Err why
-  | Ok text -> if Qfs.isUtf8 text then Ok text else Err "This checkpoint does not contain UTF-8 Markdown.".
+  | Ok text -> if Qfs.isUtf8 text then Ok text else Err "This checkpoint does not contain UTF-8 text.".
 
 readDocument root path = inRepo root (fn u -> case smallText path of
     Err why -> Err why
@@ -320,6 +335,28 @@ syncSummary qr root plan = case P.runWithin 120000 [qr, "--root", root, "sync", 
           | "behind" -> "The remote moved during sync. Sync again."
           | "local" -> "No remote configured for this workspace."
           | _ -> "Sync returned an unknown status.").
+
+# Match the default hold policy used by the VS Code extension.
+autoSyncHolds change =
+  removed = num "removed" change;
+  text "change" change == "D" or
+    (text "change" change == "M" and bool "text" change and removed >= 10 and removed * 2 > num "lines" change).
+
+autoSyncWorkspace qr m = case readSyncReview qr m.root of
+    Err why -> (note m "Auto Sync could not check the workspace: {why}", "")
+  | Ok review ->
+      if review.state == "local-only" then (note m "Auto Sync is waiting for a configured remote.", "")
+      else if review.conflicts then
+        (note { m | conflicts = readConflicts qr m.root m.conflicts } "Auto Sync paused for a merge conflict.", "")
+      else (case L.find autoSyncHolds review.changes of
+          O.Some change -> (note m "Auto Sync held {text "path" change}. Use Sync to review workspace changes.", "")
+        | O.None ->
+            summary = syncSummary qr m.root review.token;
+            (next, effect) = refreshAfterSync qr summary m;
+            if next.path != "" and next.path == m.path then
+              ({ next | documentMode = m.documentMode, historical = m.historical, historicalText = m.historicalText,
+                        previewError = m.previewError, diffMode = m.diffMode }, effect)
+            else (next, effect)).
 
 conflictFiles doc = case field "files" doc of
     J.JArr xs -> L.map (fn x -> { path = text "path" x, kind = text "kind" x, why = text "why" x }) xs
@@ -424,7 +461,7 @@ remoteFile server rev path =
       Err why -> Err why
     | Ok value -> case field "text" value of
         J.JStr body -> if strlen body <= limit and Qfs.isUtf8 body then Ok body else Err "Expected UTF-8 text up to 256 KiB."
-      | _ -> Err "Expected Markdown text.".
+      | _ -> Err "Expected UTF-8 text.".
 
 connectRemote raw m = case remoteOrigin raw of
     Err why -> reply (Invalid why) m
@@ -435,7 +472,7 @@ connectRemote raw m = case remoteOrigin raw of
       | Ok page ->
           listing = { files = paths, page = page, problem = "" };
           next = { init Unit | remote = server, remoteRevision = rev, revision = m.revision,
-                    listing = listing, status = "Connected to {server}. Choose a Markdown file." };
+                    listing = listing, status = "Connected to {server}. Choose a text file." };
           if m.remote == server and L.member m.path paths then
             (case remoteFile server rev m.path of
                 Ok body -> openedDocument m.path body (Ok emptyRecovery) listing next
@@ -469,7 +506,7 @@ perform qr cmd m = case cmd of
         (next, native) = reply (WorkspaceOpened root (loadListing qr root "" emptyListing)) m;
         ({ next | conflicts = readConflicts qr root emptyConflicts }, native))
   | ReadMarkdown path ->
-      if not (validPath path or isConflictPath path m) then reply (Invalid "Choose a Markdown file inside the workspace.") m
+      if not (validPath path or isConflictPath path m) then reply (Invalid "Choose a text file inside the workspace.") m
       else if m.remote != "" then
         (case remoteFile m.remote m.remoteRevision path of
           Ok body -> openedDocument path body (Ok emptyRecovery) m.listing m
@@ -491,7 +528,9 @@ perform qr cmd m = case cmd of
                         else Qfs.write m.path text 0);
       (case result of
           Err why -> reply (Invalid "Save failed: {why}") m
-        | Ok _ -> finishSave m text)
+        | Ok _ ->
+            (next, _) = finishSave m text;
+            (next, "workspaceSaved"))
   | ReadListing -> reply (ListingLoaded (loadListing qr m.root (filterPath m) m.listing))
       { m | conflicts = readConflicts qr m.root m.conflicts }
   | ReadConflict path -> readConflict qr path m
@@ -508,6 +547,7 @@ perform qr cmd m = case cmd of
   | ReviewSync -> (case readSyncReview qr m.root of
       Err why -> (note { m | review = O.None } "Could not review sync: {why}", "")
     | Ok review -> ({ m | review = O.Some review }, ""))
+  | SyncAutomatically -> autoSyncWorkspace qr m
   | SyncWorkspace plan -> refreshAfterSync qr (syncSummary qr m.root plan) m
   | MakeCheckpoint -> case P.runWithin 30000 [qr, "--root", m.root, "commit", "Edit {m.path}"] of
       Err why -> reply (Invalid "Checkpoint did not complete: {why}. Check QRepo history before retrying.") m
@@ -528,31 +568,31 @@ item name value selected enabled title =
      attr "native-enabled" (if enabled then "true" else "false")] title).
 
 heading title = UI.labelWith { UI.txt | size = UI.Heading } [role "heading"] title.
-panel title width contents = UI.vstackWith { UI.stack | gap = 2 }
-  [role "panel", attr "native-width" (str width)] [heading title, UI.vstackWith UI.stack [role "scroll"] contents].
+sidebarSection title contents = UI.keyed title
+  (UI.vstackWith UI.stack [role "selection-list", attr "placeholder" title] contents).
 
 sidebar m =
   query = S.toLower m.search;
   found = L.filter (fn path -> S.contains query (S.toLower path)) m.listing.files;
-  UI.vstackWith { UI.stack | gap = 2 } [role "panel", attr "native-width" "190"]
-    [ heading "Workspace Files"
-    , UI.keyed "search:{m.root}{m.remote}" (UI.input { UI.field | placeholder = "Find files" }
-        [role "search", attr "native-action" "search", attr "native-value" m.search,
-         attr "native-enabled" (if workspaceOpen m then "true" else "false")])
-    , if L.isEmpty found then
-        UI.text UI.txt (if not (workspaceOpen m) then "Open a workspace." else "No matching Markdown files.")
-      else UI.vstackWith UI.stack [role "selection-list", attr "placeholder" "Workspace Files"]
-        (L.map (fn path -> item "open" path (m.path == path) (not (dirty m)) path) found)
-    ].
+  sidebarSection "Files" (L.concat
+    [[UI.keyed "search:{m.root}{m.remote}" (UI.input { UI.field | placeholder = "Find files" }
+        [role "search", attr "native-action" "search", attr "native-value" m.search])]
+    , if L.isEmpty found then [UI.text UI.txt "No matching text files."]
+      else L.map (fn path ->
+        if path == m.path and m.historical != "" and not m.conflicts.reviewing then
+          item "workingDraft" path False True path
+        else item "open" path (m.path == path and not m.conflicts.reviewing) (not (dirty m)) path) found
+    ]).
 
 historyPane m =
   page = m.listing.page;
-  rows = L.map (fn entry -> item "preview" entry.id (m.historical == entry.id) (m.path != "")
-           "{entry.message} · {substr entry.id 0 8}") page.history;
-  panel "Checkpoints" 220
-    (L.concat [[ action "filterHistory" (m.root != "" and m.path != "") (if m.onlyFile then "Show All Checkpoints" else "Only This File")
-     , item "workingDraft" "draft" (m.historical == "") True "Working Draft" ]
-      , (if L.isEmpty rows then [UI.text UI.txt "No checkpoints on this page."] else rows)
+  rows = L.map (fn entry -> item "preview" entry.id (not m.conflicts.reviewing and m.historical == entry.id)
+           (m.path != "") "{entry.message} · {substr entry.id 0 8}") page.history;
+  sidebarSection "Checkpoints"
+    (L.concat [ (if L.isEmpty rows then [UI.text UI.txt "No checkpoints on this page."] else rows)
+      , (if m.root != "" then
+          [action "filterHistory" (m.path != "") (if m.onlyFile then "Show All Checkpoints" else "Only This File")]
+         else [])
       , (if page.next == "" then [] else [action "moreHistory" True "Load More"]) ]).
 
 diffLines : String -> List String -> List String .
@@ -589,12 +629,10 @@ restoreControls m =
 
 conflictsPane m =
   c = m.conflicts;
-  panel "Conflicts" 220 (L.concat [
+  sidebarSection "Conflicts" (L.concat [
     (if c.problem == "" then [] else [UI.text UI.txt c.problem]),
-    L.map (fn f -> item "selectConflict" f.path (f.path == c.selected) (canSwitch m)
+    L.map (fn f -> item "selectConflict" f.path (c.reviewing and f.path == c.selected) (canSwitch m)
       (if resolved f.path m then "Resolved · {f.path}" else f.path)) c.files,
-    (if c.selected != "" and not c.reviewing and c.selected == m.path then
-      [action "markResolved" (canSwitch m and not (resolved c.selected m)) "Mark Saved Resolution"] else []),
     [action "commitMerge" (canCommitMerge m) "Commit Merge"] ]).
 
 conflictSource title body = UI.vstackWith { UI.stack | gap = 1 } [role "preview"]
@@ -617,14 +655,14 @@ conflictDocument m =
     ].
 
 preview m = UI.vstackWith { UI.stack | gap = 1 } [role "preview"]
-  (L.concat [[heading (if m.historical == "" then "Markdown Preview" else "Checkpoint {substr m.historical 0 8}")]
+  (L.concat [[heading "Checkpoint {substr m.historical 0 8}"]
    , (if m.historical != "" and m.previewError == "" and not m.confirmRestore
-      then [action "toggleDiff" True (if m.diffMode then "Show Markdown" else "Compare With Draft")] else [])
+      then [action "toggleDiff" True (if m.diffMode then (if isMarkdown m.path then "Show Markdown" else "Show Text") else "Compare With Draft")] else [])
    , restoreControls m
    , [if m.previewError != "" then UI.text UI.txt m.previewError
        else if m.diffMode and m.historical != "" then
          UI.textWith UI.txt [role "diff"] (if m.confirmRestore then lineDiff m.draft m.historicalText else lineDiff m.historicalText m.draft)
-       else UI.textWith UI.txt [role "markdown"] (if m.historical == "" then m.draft else m.historicalText)] ]).
+       else UI.textWith UI.txt [role (if isMarkdown m.path then "markdown" else "source")] m.historicalText] ]).
 
 recoveryControls m =
   if not m.recoveryOffered then [] else
@@ -633,13 +671,26 @@ recoveryControls m =
     , UI.hstackWith { UI.stack | gap = 1 } [role "row"]
         [action "recoverDraft" True "Recover Draft", action "dismissRecovery" True "Discard Recovery"] ].
 
+sourceEditor m placeholder = UI.keyed m.path (UI.input { UI.field | rows = 12 }
+  [attr "placeholder" placeholder, attr "native-value" m.draft,
+   attr "native-enabled" (if m.recoveryOffered then "false" else "true")]).
+
 document m =
-  if m.path == "" then UI.vstackWith UI.stack [role "document"] [UI.text UI.txt "Select a Markdown file to edit."]
+  if m.path == "" then
+    UI.textWith UI.txt [role "empty", attr "placeholder" (if workspaceOpen m then "No File Selected" else "No Workspace Open")]
+      (if workspaceOpen m then "Select a text file from the sidebar." else "Open a QRepo workspace to get started.")
+  else if m.historical != "" then
+    UI.vstackWith { UI.stack | gap = 2 } [role "document"]
+      [ heading m.path, action "workingDraft" True "Back to Working Draft", preview m ]
   else UI.vstackWith { UI.stack | gap = 2 } [role "document"]
     (L.concat [[heading m.path], recoveryControls m,
-     [UI.hstackWith { UI.stack | fill = UI.Grow } [role "split"]
-       [UI.keyed m.path (UI.input { UI.field | rows = 12 }
-          [attr "placeholder" "Markdown source", attr "native-value" m.draft, attr "native-enabled" (if m.recoveryOffered then "false" else "true") ]), preview m]] ]).
+     (if m.path == m.conflicts.selected and isConflictPath m.path m then
+       [action "markResolved" (canSwitch m and not (resolved m.path m)) "Mark Saved Resolution"] else []),
+     [if isMarkdown m.path then
+        UI.hstackWith { UI.stack | fill = UI.Grow } [role "document-modes", attr "native-action" "documentMode",
+          attr "native-value" m.documentMode]
+          [sourceEditor m "Markdown source", UI.textWith UI.txt [role "markdown"] m.draft]
+      else sourceEditor m "Plain text source"]]).
 
 changeLabel j =
   verb = case text "change" j of "A" -> "Added" | "D" -> "Deleted" | _ -> "Modified";
@@ -676,22 +727,25 @@ mainDocument m = case m.review of
     O.Some review -> syncReviewPane m review
   | O.None -> if m.conflicts.reviewing then conflictDocument m else document m.
 
-view m = UI.pageWith UI.day { UI.stack | gap = 3, pad = 4 }
-  [role "column", attr "native-title" "QRepo Editor"]
-  [ UI.hstackWith { UI.stack | gap = 2 } [role "row"]
+view m = UI.pageWith UI.day UI.stack
+  [role "workspace-window", attr "native-title" "QRepo Editor"]
+  [ UI.hstackWith UI.stack [role "toolbar"]
       [ action "chooseWorkspace" (not (dirty m)) "Open Workspace…"
+      , action "chooseFile" (m.root != "" and not (dirty m)) "Open File…"
       , action "chooseRemote" (canSwitch m) "Connect to Server…"
-      , action "chooseFile" (m.root != "" and not (dirty m)) "Open Markdown…"
       , action "refresh" (workspaceOpen m) "Refresh"
-      ]
-  , UI.hstackWith UI.stack [role "toolbar"]
-      [ action "save" (dirty m) (if m.remote == "" then "Save" else "Publish")
-      , action "sync" (m.root != "" and not (dirty m) and not m.recoveryOffered) "Sync"
+      , action "save" (dirty m) (if m.remote == "" then "Save" else "Publish")
       , action "checkpoint" (m.root != "" and m.path != "" and not (dirty m) and not (hasConflicts m)) "Checkpoint Workspace"
+      , action "sync" (m.root != "" and not (dirty m) and not m.recoveryOffered) "Sync"
+      , UI.button UI.btn [attr "native-action" "toggleAutoSync",
+          attr "native-enabled" (if m.root != "" then "true" else "false"),
+          attr "native-selected" (if m.autoSync then "true" else "false")] "Auto Sync"
       ]
-  , UI.hstackWith { UI.stack | fill = UI.Grow } [role "split"] [sidebar m, mainDocument m,
-       (if hasConflicts m then conflictsPane m else historyPane m)]
-  , UI.text { UI.txt | size = UI.Caption, tone = UI.Muted }
+  , UI.vstackWith UI.stack [role "workspace-sidebar", attr "native-enabled" (case m.review of O.Some _ -> "false" | O.None -> "true")]
+      (if workspaceOpen m then L.concat [[sidebar m], (if hasConflicts m then [conflictsPane m] else []), [historyPane m]]
+       else [])
+  , mainDocument m
+  , UI.textWith { UI.txt | size = UI.Caption, tone = UI.Muted } [role "status"]
       (if m.listing.problem == "" then m.status else "{m.status} · {m.listing.problem}")
   ].
 
@@ -708,6 +762,7 @@ event j = case text "event" j of
   | "open" -> Open (case text "argument" j of "" -> text "path" j | path -> path)
   | "refresh" -> Refresh
   | "confirmRemoteRefresh" -> ConfirmRemoteRefresh
+  | "documentMode" -> DocumentMode (text "argument" j)
   | "preview" -> Preview (text "argument" j)
   | "workingDraft" -> WorkingDraft
   | "toggleDiff" -> ToggleDiff
@@ -731,6 +786,8 @@ event j = case text "event" j of
   | "confirmSync" -> ConfirmSync
   | "cancelSync" -> CancelSync
   | "sync" -> Sync
+  | "toggleAutoSync" -> ToggleAutoSync
+  | "autoSync" -> AutoSync
   | "checkpoint" -> Checkpoint
   | "invalid" -> Invalid (text "reason" j)
   | _ -> Invalid "Unknown editor event.".
@@ -744,6 +801,7 @@ render m native =
   Host.emit (J.render (J.JObj
     [("title", J.JStr title), ("root", J.JStr m.root), ("remote", J.JStr m.remote), ("path", J.JStr m.path),
      ("revision", J.JNum m.revision), ("dirty", J.JBool (dirty m)),
+     ("autoSync", J.JBool m.autoSync), ("autoSyncReady", J.JBool (autoSyncReady m)),
      ("effect", J.JStr native), ("tree", Native.project tree)])).
 
 step qr m = case Host.next Unit of
@@ -752,12 +810,15 @@ step qr m = case Host.next Unit of
       msg = case J.parse line of Ok j -> event j | Err _ -> Invalid "Invalid editor event.";
       current = case msg of
           ConfirmSync -> m
+        | ToggleAutoSync -> m
+        | AutoSync -> m
         | _ -> { m | review = O.None };
       (next, cmd) = update msg current;
       (final, native) = perform qr cmd next;
       _ = render final (case msg of
           Sync -> "syncFinished"
         | ConfirmSync -> "syncFinished"
+        | AutoSync -> "syncFinished"
         | PickResolution _ -> "mergeActionFinished"
         | CommitMerge -> "mergeActionFinished"
         | _ -> native);

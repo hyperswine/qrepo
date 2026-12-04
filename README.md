@@ -14,27 +14,30 @@ For the native CLI on Linux, install the OpenSSL headers and the compiler
 dependencies listed in the FP-RISC build guide.
 
 ```sh
-sudo apt-get install gcc libssl-dev curl python3
-./fetch-fprisc.sh                             # builds the pinned compiler
-./build.sh                                   # builds ./qr
+sudo apt-get install gcc libssl-dev curl
+fprmeta install 0.18.0                       # the FP-RISC release fpr.toml pins
+fpr sol build.sol                            # builds ./qr
 mkdir -p /tmp/ws && echo hi > /tmp/ws/notes.txt
 ./qr --root /tmp/ws init
 ./qr --root /tmp/ws commit "first checkpoint"
 ./qr --root /tmp/ws history
-./test.sh                                    # full suite (about 2 minutes)
+fpr sol test.sol                             # full suite (about 2 minutes)
 ```
 
 ## Build and use
 
-QRepo uses the FP-RISC commit in [`fprisc.rev`](fprisc.rev). Run
-`./fetch-fprisc.sh` to build it under `deps/fprisc`. Set `FPR` explicitly
-to test a different compiler. macOS uses CommonCrypto; Linux/FreeBSD need
+QRepo builds with the FP-RISC 0.18.0 release that [`fpr.toml`](fpr.toml) pins
+(install it with `fprmeta install 0.18.0`, or put the release's `bin` on
+`PATH`). Every build and test script is a Sol script run from the repository
+root with `fpr sol`. [`fprisc.rev`](fprisc.rev) names the same commit;
+`fpr sol fetch-fprisc.sol` builds it from source under `deps/fprisc`, which
+the scripts then prefer. Set `FPR` explicitly to test a different compiler. macOS uses CommonCrypto; Linux/FreeBSD need
 OpenSSL development headers/libraries (`libcrypto`). The remote's client
 commands run `curl` (std has no TLS). macOS arm64 and Linux x86-64 (Debian trixie)
 have been executed and tested.
 
 ```sh
-./build.sh
+fpr sol build.sol
 ./qr --root /path/to/workspace init
 ./qr --root /path/to/workspace commit "first checkpoint"
 ./qr --root /path/to/workspace status
@@ -85,7 +88,7 @@ refused in any tree, local or remote: `.qrepo` under any casing, and
 
 ## macOS Markdown editor
 
-Build the native SwiftUI prototype with `./editor/build.sh`. See the
+Build the native SwiftUI prototype with `fpr sol editor/build.sol`. See the
 [editor guide](editor/README.md) for opening a workspace, saving Markdown, and
 creating checkpoints.
 
@@ -216,16 +219,16 @@ quiescent workspace when an exact cross-file snapshot is required.
 ## Verification and performance
 
 ```sh
-./test.sh
-python3 tests/bench.py
+fpr sol test.sol
+fpr sol tests/bench.sol
 ```
 
-`tests/fixes.py` holds one regression per fault found in the review of
+`tests/fixes.sol` holds one regression per fault found in the review of
 2026-09-29: writes into `.qrepo` through another spelling, integers changed by
 a JSON merge, scans stopped by a symlink, transfers past 16 MiB, temporary
 files versioned, and directories and files trading places. `tests/text.fpr`
-and `tests/textsync.py` cover the line diff and merge, every conflict kind,
-`sync`'s states and blame; `tests/sync.py` covers the documents-sync work of
+and `tests/textsync.sol` cover the line diff and merge, every conflict kind,
+`sync`'s states and blame; `tests/sync.sol` covers the documents-sync work of
 2026-10-04: tokens, ignore patterns,
 collection, and 96 MiB through commit, status, clone and push with each
 command under 32 MiB resident.
