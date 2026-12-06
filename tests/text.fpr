@@ -1,4 +1,3 @@
-unsafe base.
 T = use "../text".
 L = use "std/list".
 check b msg = if b then Unit else error msg.

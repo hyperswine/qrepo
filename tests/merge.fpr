@@ -1,4 +1,3 @@
-unsafe base.
 M = use "../merge".
 J = use "std/json".
 check b msg = if b then Unit else error msg.
@@ -7,6 +6,7 @@ conflict r = case r of Err _ -> True | _ -> False.
 base = J.object [("a", J.Integer 1), ("b", J.Integer 1)].
 left = J.object [("a", J.Integer 2), ("b", J.Integer 1)].
 right = J.object [("a", J.Integer 1), ("b", J.Integer 2)].
+wrap v = J.object [("outer", J.object [("inner", v)])].
 main =
   _ = check (J.equal (need (M.merge base left right)) (J.object [("a", J.Integer 2), ("b", J.Integer 2)])) "disjoint keys";
   _ = check (conflict (M.merge base left (J.object [("a", J.Integer 3), ("b", J.Integer 1)]))) "overlap must conflict";
@@ -15,5 +15,8 @@ main =
   _ = check (J.equal (need (M.merge base left left)) left) "identical changes";
   _ = check (conflict (M.merge (J.Sequence []) (J.Sequence [J.Integer 1]) (J.Sequence [J.Integer 2]))) "arrays atomic";
   _ = check (conflict (M.validated (fn value -> Err "schema refused") base left right)) "validator refusal";
+  a = J.object [("a", J.Integer 1)]; b = J.object [("b", J.Integer 2)];
+  _ = check (J.equal (need (M.merge (J.object []) (wrap a) (wrap b))) (wrap (J.object [("a", J.Integer 1), ("b", J.Integer 2)]))) "merge nested additions under absent parent";
+  _ = check (case M.merge (wrap (J.Integer 0)) (wrap (J.Integer 1)) (wrap (J.Integer 2)) of Err p -> p == "conflict at $/outer/inner" | _ -> False) "nested conflict path";
   _ = print "merge policies: PASS";
   0.

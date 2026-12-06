@@ -15,28 +15,38 @@ merge base left right = case slot "$" (O.Some base) (O.Some left) (O.Some right)
     Ok (O.Some v) -> Ok v
   | Ok O.None -> Err "root deleted"
   | Err e -> Err e.
+# Only conflicting objects descend. Each such descent consumes a distinct
+# opening brace of the left object, including when the base key was absent.
 slot : String -> O.Option J.Value -> O.Option J.Value -> O.Option J.Value -> Result (O.Option J.Value) String .
 slot path base left right =
+  selectSlot (fn b -> fn l -> fn r ->
+    mergeObjects (strlen (J.render (J.Object l))) path b l r) path base left right.
+selectSlot descend path base left right =
   if same left right then Ok left else
   if same base left then Ok right else
   if same base right then Ok left else
     case (base, left, right) of
-      (O.Some (J.Object b), O.Some (J.Object l), O.Some (J.Object r)) -> mergeObjects path b l r
-    | (O.None, O.Some (J.Object l), O.Some (J.Object r)) -> mergeObjects path M.strings l r
+      (O.Some (J.Object b), O.Some (J.Object l), O.Some (J.Object r)) -> descend b l r
+    | (O.None, O.Some (J.Object l), O.Some (J.Object r)) -> descend M.strings l r
     | _ -> Err ("conflict at " + path).
-mergeObjects : String -> M.Map String J.Value -> M.Map String J.Value -> M.Map String J.Value -> Result (O.Option J.Value) String .
-mergeObjects path b l r =
+mergeObjects : (remaining : Int | measure remaining) -> String -> M.Map String J.Value -> M.Map String J.Value -> M.Map String J.Value -> Result (O.Option J.Value) String .
+mergeObjects remaining path b l r =
+  if remaining <= 0 then error "merge descended beyond the left object" else
   ks = M.keys (M.fromList Ord.string (L.map (fn k -> (k, Unit)) (L.concat [M.keys b, M.keys l, M.keys r])));
-  case mergeKeys path b l r ks [] of
+  child = fn k ->
+    here = path + "/" + k;
+    selectSlot (fn cb -> fn cl -> fn cr -> mergeObjects (remaining - 1) here cb cl cr)
+      here (M.get k b) (M.get k l) (M.get k r);
+  case mergeKeys child ks [] of
     Ok entries -> Ok (O.Some (J.object entries))
   | Err e -> Err e.
-mergeKeys : String -> M.Map String J.Value -> M.Map String J.Value -> M.Map String J.Value -> List String -> List (String, J.Value) -> Result (List (String, J.Value)) String .
-mergeKeys path b l r ks acc = case ks of
+mergeKeys : (String -> Result (O.Option J.Value) String) -> (ks : List String | measure ks) -> List (String, J.Value) -> Result (List (String, J.Value)) String .
+mergeKeys child ks acc = case ks of
     [] -> Ok acc
-  | k :: rest -> (case slot (path + "/" + k) (M.get k b) (M.get k l) (M.get k r) of
+  | k :: rest -> (case child k of
       Err e -> Err e
-    | Ok O.None -> mergeKeys path b l r rest acc
-    | Ok (O.Some v) -> mergeKeys path b l r rest ((k, v) :: acc)).
+    | Ok O.None -> mergeKeys child rest acc
+    | Ok (O.Some v) -> mergeKeys child rest ((k, v) :: acc)).
 # Validator supplied by the project: candidate -> Result Unit String.
 validated : (J.Value -> Result Unit String) -> J.Value -> J.Value -> J.Value -> Result J.Value String .
 validated validator base left right = case merge base left right of
