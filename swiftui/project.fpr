@@ -22,7 +22,7 @@ layout ds spacing padding = case ds of
 
 # All Swift hosts use the same JSON node fields, including when the source
 # tree is independent of std/view.
-WireNode = { tag : String, role : String, key : String, action : String, argument : String,
+WireNode = Record { tag : String, role : String, key : String, action : String, argument : String,
              enabled : Bool, selected : Bool, width : Int, spacing : Int, padding : Int,
              value : String, placeholder : String }.
 wireDefaults : WireNode .

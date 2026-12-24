@@ -13,9 +13,9 @@
 #      fprisc.rev with no local source changes; FPR_HOME points at the
 #      checkout. A checkout off the pin or dirty is skipped with a note.
 #   3. Otherwise `fpr` from PATH. Through the fprmeta launcher that is the
-#      release fpr.toml pins (exactly 0.18.0, the same commit as fprisc.rev).
+#      release fpr.toml pins (exactly 0.24.0, the same commit as fprisc.rev).
 
-Toolchain = { fpr : String, env : List (String, String), source : String }.
+Toolchain = Record { fpr : String, env : List (String, String), source : String }.
 
 # ---- commands ------------------------------------------------------------------
 
@@ -35,10 +35,10 @@ runWith env argv =
   case Proc.inheritNow (spec argv env) of
     Ok 0 -> Unit
   | Ok code ->
-      _ = IO.stderrText "command failed (exit {code}): {Str.join " " argv}\n";
+      _ = IO.stderrText "command failed (exit {code}): {String.join " " argv}\n";
       _ = Script.exit code;
       error "command failed"
-  | Err e -> fail "could not run {Str.join " " argv}: {e}".
+  | Err e -> fail "could not run {String.join " " argv}: {e}".
 
 run : List String -> Unit.
 run argv = runWith [] argv.
@@ -47,17 +47,17 @@ run argv = runWith [] argv.
 capture : List String -> String.
 capture argv =
   case Proc.runNow (spec argv []) of
-    Ok (ProcessResult 0 out _) -> Str.trim out
-  | Ok (ProcessResult code out err) -> fail "{Str.join " " argv} exited {code}: {err}{out}"
-  | Err e -> fail "could not run {Str.join " " argv}: {str e}".
+    Ok (ProcessResult 0 out _) -> String.trim out
+  | Ok (ProcessResult code out err) -> fail "{String.join " " argv} exited {code}: {err}{out}"
+  | Err e -> fail "could not run {String.join " " argv}: {str e}".
 
 # Run and capture stdout byte for byte. Failure stops the script.
 captureRaw : List String -> String.
 captureRaw argv =
   case Proc.runNow (spec argv []) of
     Ok (ProcessResult 0 out _) -> out
-  | Ok (ProcessResult code out err) -> fail "{Str.join " " argv} exited {code}: {err}{out}"
-  | Err e -> fail "could not run {Str.join " " argv}: {str e}".
+  | Ok (ProcessResult code out err) -> fail "{String.join " " argv} exited {code}: {err}{out}"
+  | Err e -> fail "could not run {String.join " " argv}: {str e}".
 
 # Run and report success; output is discarded.
 succeeds : List String -> Bool.
@@ -102,7 +102,7 @@ scratchDir template =
   dir.
 
 pinned : Unit -> String.
-pinned _ = Str.trim (readPath "fprisc.rev").
+pinned _ = String.trim (readPath "fprisc.rev").
 
 # ---- the compiler ----------------------------------------------------------------
 
@@ -122,10 +122,10 @@ depsToolchain dir release =
   dep = "{dir}/deps/fprisc";
   want = pinned Unit;
   actual = case Proc.runNow (spec ["git", "-C", dep, "rev-parse", "HEAD"] []) of
-    Ok (ProcessResult 0 out _) -> Str.trim out
+    Ok (ProcessResult 0 out _) -> String.trim out
   | _ -> "";
   dirty = case Proc.runNow (spec ["git", "-C", dep, "status", "--porcelain", "--untracked-files=no"] []) of
-    Ok (ProcessResult 0 out _) -> Str.trim out
+    Ok (ProcessResult 0 out _) -> String.trim out
   | _ -> "unreadable";
   if actual != want then
     note "deps/fprisc is at {actual}, not the pinned {want}; using the fpr.toml release." release

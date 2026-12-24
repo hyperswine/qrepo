@@ -6,7 +6,51 @@ import UniformTypeIdentifiers
 final class EditorHost: ObservableObject {
     @Published private(set) var frame: Frame?
     @Published private(set) var error: String?
-    @Published private(set) var pending: Event?
+    @Published private var drafts: [String: Event] = [:]
+    @Published private(set) var recent = UserDefaults.standard.stringArray(forKey: "recentWorkspaces") ?? []
+    private var pending: Event?
+    var editing: Bool { !drafts.isEmpty }
+
+    func clearRecent() {
+        recent = []
+        UserDefaults.standard.removeObject(forKey: "recentWorkspaces")
+    }
+
+    func openRecent(_ root: String) {
+        guard !busy, !editing, frame?.peer == nil, frame?.dirty == false else { return }
+        send(Event(event: "workspace", root: root))
+    }
+
+    private func newNote(pane: String?) {
+        guard !showingPicker else { return }
+        showingPicker = true
+        defer { showingPicker = false }
+        let alert = NSAlert()
+        alert.messageText = "New Note"
+        alert.informativeText = "Create a file in the workspace folder."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 215, height: 24))
+        field.placeholderString = "Note name"
+        let format = NSPopUpButton(frame: NSRect(x: 220, y: 0, width: 154, height: 26))
+        format.addItems(withTitles: ["Markdown (.md)", "Plain text (.txt)"])
+        let row = NSView(frame: NSRect(x: 0, y: 0, width: 374, height: 28))
+        row.addSubview(field)
+        row.addSubview(format)
+        alert.accessoryView = row
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        var name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"),
+              name.rangeOfCharacter(from: .controlCharacters) == nil else {
+            send(Event(event: "invalid", reason: "Enter a note name without folders or a leading dot."))
+            return
+        }
+        if !["md", "txt"].contains((name as NSString).pathExtension.lowercased()) {
+            name += format.indexOfSelectedItem == 0 ? ".md" : ".txt"
+        }
+        send(Event(event: "create", pane: pane, path: name))
+    }
     @Published private(set) var searchText = ""
     @Published private(set) var syncing = false
     @Published private(set) var resolvingMerge = false
@@ -55,8 +99,7 @@ final class EditorHost: ObservableObject {
         terminationReply = reply
         autoSyncTask?.cancel()
         autoSyncTask = nil
-        scheduledEdit?.cancel()
-        if let pending { send(pending) }
+        flushEdit()
         transport.finish()
         return true
     }
@@ -73,9 +116,16 @@ final class EditorHost: ObservableObject {
     }
 
     private func receive(_ frame: Frame) {
-        if self.frame?.root != frame.root || self.frame?.remote != frame.remote { searchText = "" }
-        if let pending, pending.path != frame.path || (pending.revision ?? 0) <= frame.revision {
-            self.pending = nil
+        if self.frame?.root != frame.root || self.frame?.remote != frame.remote {
+            searchText = ""
+            if !frame.root.isEmpty && frame.remote?.isEmpty != false {
+                recent = [frame.root] + recent.filter { $0 != frame.root }.prefix(7)
+                UserDefaults.standard.set(recent, forKey: "recentWorkspaces")
+            }
+        }
+        drafts = drafts.filter { path, event in
+            let revision = path == frame.path ? frame.revision : frame.peerRevision
+            return (path == frame.path || path == frame.peerPath) && (event.revision ?? 0) > revision
         }
         let wasAutoSyncing = self.frame?.autoSync == true
         self.frame = frame
@@ -101,7 +151,7 @@ final class EditorHost: ObservableObject {
         autoSyncTask = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
             guard let self, self.frame?.autoSync == true, self.terminationReply == nil else { return }
-            if self.frame?.autoSyncReady == true && self.pending == nil && !self.showingPicker {
+            if self.frame?.autoSyncReady == true && !self.editing && !self.showingPicker {
                 self.action("autoSync")
             }
             self.scheduleAutoSync()
@@ -175,19 +225,22 @@ final class EditorHost: ObservableObject {
     }
 
     func edit(_ text: String, path: String) {
-        guard !busy, error == nil, frame?.path == path, pending?.text != text else { return }
+        guard !busy, error == nil, let frame, frame.path == path || frame.peerPath == path, drafts[path]?.text != text else { return }
         guard text.utf8.count <= limit, !text.utf8.contains(0) else {
             send(Event(event: "invalid", reason: "Use UTF-8 text up to 256 KiB."))
             return
         }
+        if pending?.path != path { flushEdit() }
+        let right = path == frame.path ? frame.right : !frame.right
         sequence += 1
-        let event = Event(event: "edit", path: path, revision: sequence, text: text)
+        let event = Event(event: "edit", pane: right ? "right" : "left", path: path, revision: sequence, text: text)
+        drafts[path] = event
         pending = event
         scheduledEdit?.cancel()
         scheduledEdit = Task { [weak self] in
             do {
                 try await Task.sleep(for: .milliseconds(120))
-                self?.send(event)
+                self?.flushEdit()
             } catch is CancellationError {
                 // A newer edit or an explicit command has taken this one's place.
             } catch {
@@ -196,49 +249,60 @@ final class EditorHost: ObservableObject {
         }
     }
 
+    private func flushEdit() {
+        scheduledEdit?.cancel()
+        if let pending { send(pending) }
+        pending = nil
+    }
+
     func search(_ text: String, action: String) {
         guard !busy else { return }
         searchText = text
         send(Event(event: action, argument: text))
     }
 
-    var interactions: NativeInteractions {
+    var interactions: NativeInteractions { controls(nil) }
+
+    func controls(_ pane: String?) -> NativeInteractions {
         NativeInteractions(
             activate: { [self] node in
-                action(node.action, argument: node.argument.isEmpty ? nil : node.argument)
+                action(node.action, pane: pane, argument: node.argument.isEmpty ? nil : node.argument)
             },
             enabled: { [self] node in
                 guard !busy, error == nil else { return false }
-                if pending == nil || node.tag != "button" { return node.enabled }
+                if !editing || node.tag != "button" { return node.enabled }
                 // Typing is visible before the FP-RISC frame that acknowledges it.
-                return node.action == "save" || (node.enabled &&
+                return node.action == "save" || (node.action == "split" && node.enabled) || (node.enabled &&
                     ["preview", "workingDraft", "refresh", "toggleDiff", "filterHistory", "moreHistory", "toggleAutoSync"].contains(node.action))
             },
             label: { [self] node in node.action == "confirmSync" && syncing ? "Syncing…" : node.text },
             text: { [self] node in
                 if node.role == "search" { return searchText }
-                return pending?.path == node.key ? pending?.text ?? node.value : node.value
+                return drafts[node.key]?.text ?? node.value
             },
             write: { [self] node, text in
                 if node.role == "search" { search(text, action: node.action) }
-                else if node.role == "document-modes" { action(node.action, argument: text) }
+                else if node.role == "document-modes" { action(node.action, pane: pane, argument: text) }
                 else { edit(text, path: node.key) }
             }
         )
     }
 
-    func action(_ name: String, argument: String? = nil) {
+    func action(_ name: String, pane: String? = nil, argument: String? = nil) {
         guard !busy, transport != nil, error == nil else { return }
+        if name == "newNote" {
+            newNote(pane: pane)
+            return
+        }
         if name == "sync" || name == "confirmSync" || name == "autoSync" {
-            guard pending == nil, frame?.dirty == false else { return }
+            guard !editing, frame?.dirty == false else { return }
             syncing = true
         } else if ["resolveOurs", "resolveTheirs", "resolveBoth", "commitMerge"].contains(name) {
-            guard pending == nil, frame?.dirty == false else { return }
+            guard !editing, frame?.dirty == false else { return }
             resolvingMerge = true
         }
-        scheduledEdit?.cancel()
-        if let pending { send(pending) }
-        send(Event(event: name, argument: argument))
+        flushEdit()
+        send(Event(event: name, pane: pane, argument: argument))
     }
 }
 
@@ -248,7 +312,7 @@ final class EditorLifecycle: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if let host, host.frame?.remote?.isEmpty == false,
-           host.frame?.dirty == true || host.pending != nil {
+           host.frame?.dirty == true || host.editing {
             let alert = NSAlert()
             alert.messageText = "Quit With an Unsaved Server Draft?"
             alert.informativeText = "Keep editing to publish or copy your draft before quitting."
@@ -275,7 +339,13 @@ struct QRepoEditor: App {
             VStack(alignment: .leading, spacing: 0) {
                 if let frame = host.frame {
                     NativeWindowContent(node: frame.tree, interactions: host.interactions,
-                                        title: frame.title, syncing: host.syncing)
+                                        title: frame.root.isEmpty ? frame.title : (frame.root as NSString).lastPathComponent,
+                                        syncing: host.syncing, split: frame.peer != nil) { detail in
+                        HSplitView {
+                            column(frame, detail, right: false)
+                            if frame.peer != nil { column(frame, detail, right: true) }
+                        }
+                    } recents: { recentMenu }
                 } else if host.error == nil {
                     ProgressView("Starting QRepo Editor…").padding()
                 }
@@ -283,7 +353,7 @@ struct QRepoEditor: App {
                     Text(error).foregroundStyle(.red).textSelection(.enabled).padding()
                 }
             }
-            .frame(minWidth: 720, minHeight: 420)
+            .frame(minWidth: host.frame?.peer == nil ? 720 : 900, minHeight: 420)
             .task {
                 lifecycle.host = host
                 host.start()
@@ -292,7 +362,10 @@ struct QRepoEditor: App {
         .defaultSize(width: 1000, height: 680)
         .commands {
             SidebarCommands()
-            CommandGroup(after: .newItem) {
+            CommandGroup(replacing: .newItem) {
+                fileCommand("newNote", title: "New Note…").keyboardShortcut("n")
+                recentMenu
+                fileCommand("split", title: "Split Editor").keyboardShortcut("\\")
                 fileCommand("chooseWorkspace", title: "Open Workspace…")
                     .keyboardShortcut("o")
                 fileCommand("chooseFile", title: "Open File…")
@@ -313,6 +386,28 @@ struct QRepoEditor: App {
         }
     }
 
+    private var recentMenu: some View {
+        Menu("Open Recent") {
+            ForEach(host.recent, id: \.self) { path in
+                Button((path as NSString).abbreviatingWithTildeInPath) { host.openRecent(path) }
+                    .disabled(host.busy || host.editing || host.frame?.dirty != false || host.frame?.peer != nil)
+            }
+            Divider()
+            Button("Clear Menu") { host.clearRecent() }
+        }
+        .disabled(host.recent.isEmpty)
+    }
+
+    private func column(_ frame: Frame, _ detail: Node, right: Bool) -> some View {
+        let active = right == frame.right
+        let path = active ? frame.path : frame.peerPath
+        let side = right ? "right" : "left"
+        return EditorColumn(host: host, node: active ? detail : frame.peer ?? detail,
+                            path: path, side: side, active: active,
+                            dirty: active ? frame.dirty : frame.peerDirty, split: frame.peer != nil)
+            .id([frame.root, frame.remote ?? "", path])
+    }
+
     private func fileCommand(_ action: String, title: String) -> some View {
         let interactions = host.interactions
         let node = host.frame?.tree.toolbarActions.first { $0.node.action == action }?.node
@@ -320,5 +415,102 @@ struct QRepoEditor: App {
             if let node { interactions.activate(node) }
         }
         .disabled(!(node.map(interactions.enabled) ?? false))
+    }
+}
+
+private struct EditorColumn: View {
+    @ObservedObject var host: EditorHost
+    let node: Node
+    let path: String
+    let side: String
+    let active: Bool
+    let dirty: Bool
+    let split: Bool
+    // The standalone Command Line Tools SDK does not ship SwiftUI's State macro.
+    private final class Hover: ObservableObject {
+        @Published var visible = false
+    }
+    @StateObject private var hover = Hover()
+    @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func select() {
+        if split && !active { host.action("focus", pane: side) }
+    }
+
+    private func tool(_ title: String, _ icon: String, action: String) -> some View {
+        Button { host.action(action, pane: side) } label: {
+            Label(title, systemImage: icon).labelStyle(.iconOnly).frame(width: 25, height: 24)
+        }
+        .buttonStyle(.borderless)
+        .help(title)
+        .disabled(host.busy || (action == "save" && !dirty && !host.editing))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !path.isEmpty && node.nodes.first?.text == path {
+                HStack(spacing: 8) {
+                    Image(systemName: "doc.text").foregroundStyle(active ? Color.accentColor : Color.secondary)
+                    Text(path).font(.headline).lineLimit(1).truncationMode(.middle).help(path)
+                    if dirty {
+                        Circle().fill(.secondary).frame(width: 7, height: 7).accessibilityLabel("Unsaved")
+                    }
+                    Spacer(minLength: 0)
+                    HStack(spacing: 3) {
+                        tool(host.frame?.remote?.isEmpty == false ? "Publish" : "Save", "square.and.arrow.down", action: "save")
+                        if host.frame?.root.isEmpty == false {
+                            tool(split ? "Keep This Column" : "Split Editor", split ? "rectangle" : "rectangle.split.2x1", action: "split")
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(.quaternary))
+                    .opacity(hover.visible ? 1 : 0)
+                    .allowsHitTesting(hover.visible)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hover.visible)
+                }
+                .padding(.horizontal, 16)
+                .frame(height: 44)
+                .background(active && split ? Color.accentColor.opacity(0.08) : Color.clear)
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(node.items.dropFirst()) { item in
+                        NativeNode(node: item.node, interactions: host.controls(side))
+                    }
+                }
+                .frame(maxWidth: 840, maxHeight: .infinity, alignment: .topLeading)
+                .padding(split ? 12 : 20)
+            } else if node.role == "empty" {
+                VStack(spacing: 14) {
+                    Image(systemName: "folder.badge.plus").font(.system(size: 42, weight: .light)).foregroundStyle(.tint)
+                    Text(node.placeholder ?? "QRepo Editor").font(.title2.weight(.semibold))
+                    Text(node.text).foregroundStyle(.secondary)
+                    if host.frame?.root.isEmpty == false {
+                        Button("New Note…") { host.action("newNote", pane: side) }.buttonStyle(.borderedProminent)
+                    } else if host.frame?.remote?.isEmpty != false {
+                        Button("Open Workspace…") { host.action("chooseWorkspace") }.buttonStyle(.borderedProminent)
+                        ForEach(host.recent.prefix(4), id: \.self) { path in
+                            Button { host.openRecent(path) } label: {
+                                Label((path as NSString).abbreviatingWithTildeInPath, systemImage: "folder")
+                                    .lineLimit(1).truncationMode(.middle)
+                            }.buttonStyle(.link).help(path)
+                        }
+                    }
+                }
+                .padding(24)
+                .disabled(host.busy)
+            } else {
+                NativeNode(node: node, interactions: host.controls(side))
+            }
+        }
+        .frame(minWidth: 290, maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .textBackgroundColor))
+        .contentShape(Rectangle())
+        .onHover { hover.visible = $0 }
+        .focused($focused)
+        .onChange(of: focused) { _, value in if value { select() } }
+        .simultaneousGesture(TapGesture().onEnded { select() })
     }
 }

@@ -203,7 +203,7 @@ Editors may pin with `--expect LOCAL REMOTE` on `resolve` and `commit-merge`.
 ## Development
 
 Every build and test script is Sol, run from the repository root with the
-FP-RISC release that `fpr.toml` pins (exactly 0.18.0; `fprmeta install 0.18.0`).
+FP-RISC release that `fpr.toml` pins (exactly 0.24.0; `fprmeta install 0.24.0`).
 
 ```sh
 fpr sol build.sol                 # ./qr, about 35 s

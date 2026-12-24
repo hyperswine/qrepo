@@ -1,7 +1,7 @@
 # Conservative three-way JSON policy. Arrays and scalars are atomic.
 # Missing keys are Options, distinct from a JSON null value.
 J = use "std/json".
-M = use "std/map".
+M = use "std/sortedmap".
 O = use "std/option".
 L = use "std/list".
 Ord = use "std/order".
@@ -20,7 +20,7 @@ merge base left right = case slot "$" (O.Some base) (O.Some left) (O.Some right)
 slot : String -> O.Option J.Value -> O.Option J.Value -> O.Option J.Value -> Result (O.Option J.Value) String .
 slot path base left right =
   selectSlot (fn b -> fn l -> fn r ->
-    mergeObjects (strlen (J.render (J.Object l))) path b l r) path base left right.
+    mergeObjects (String.len (J.render (J.Object l))) path b l r) path base left right.
 selectSlot descend path base left right =
   if same left right then Ok left else
   if same base left then Ok right else
@@ -29,7 +29,7 @@ selectSlot descend path base left right =
       (O.Some (J.Object b), O.Some (J.Object l), O.Some (J.Object r)) -> descend b l r
     | (O.None, O.Some (J.Object l), O.Some (J.Object r)) -> descend M.strings l r
     | _ -> Err ("conflict at " + path).
-mergeObjects : (remaining : Int | measure remaining) -> String -> M.Map String J.Value -> M.Map String J.Value -> M.Map String J.Value -> Result (O.Option J.Value) String .
+mergeObjects : (remaining : Int | measure remaining) -> String -> M.SortedMap String J.Value -> M.SortedMap String J.Value -> M.SortedMap String J.Value -> Result (O.Option J.Value) String .
 mergeObjects remaining path b l r =
   if remaining <= 0 then error "merge descended beyond the left object" else
   ks = M.keys (M.fromList Ord.string (L.map (fn k -> (k, Unit)) (L.concat [M.keys b, M.keys l, M.keys r])));

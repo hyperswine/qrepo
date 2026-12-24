@@ -1,3 +1,5 @@
+profile sol, effects.
+
 # tests/fixes.sol -- One regression per fault found in review (2026-09-29).
 # Disposable roots.  (Ported from the former fixes.py.)
 #
@@ -24,7 +26,7 @@ shellOk script =
   if status == 0 then out else error "sh {script} exited {status}: {out}{err}".
 
 # Quote one argument for /bin/sh.
-q s = "'" + Str.replace "'" "'\\''" s + "'".
+q s = "'" + String.replace "'" "'\\''" s + "'".
 
 utf8 s = unwrap (Utf8.encode s).
 
@@ -50,12 +52,12 @@ cmdFail root argv = H.qrFail root argv.
 
 check cond msg = H.assertTrue cond msg.
 
-has needle hay = Str.contains needle hay.
+has needle hay = String.contains needle hay.
 
 exists_ path = H.fileExists path.
 
 listNames : String -> List String | effect H.Process.
-listNames dir = List.filter (fn n -> n != "") (Str.split 10 (shellOk "ls -A {q dir}")).
+listNames dir = List.filter (fn n -> n != "") (String.split 10 (shellOk "ls -A {q dir}")).
 
 # ---- objects -----------------------------------------------------------------
 
@@ -72,8 +74,8 @@ frame data = Bytes.concat [Bytes.putU32be (Bytes.len data), data].
 objectBody : String -> String -> String.
 objectBody root id =
   text = readNow "{root}/.qrepo/objects/{id}";
-  n = Str.indexOf "\n" text;
-  Str.slice text (n + 1) (strlen text).
+  n = String.indexOf "\n" text;
+  String.slice text (n + 1) (String.len text).
 
 parseJson label raw =
   case J.parse raw of
@@ -100,7 +102,7 @@ canon v =
 
 # ---- a hostile peer ----------------------------------------------------------
 
-HostileHandle = { port : Int, pid : Int }.
+HostileHandle = Record { port : Int, pid : Int }.
 Peer = Coeffect HostileHandle.
 
 # A peer that speaks protocol 3 and answers every request with these objects
@@ -119,7 +121,7 @@ hostile replyFile headId objects =
       _ = putBytes replyFile (Bytes.concat [utf8 header, body]);
       case Proc.runNow (ProcessSpec ["perl", "-e", server, replyFile] "" [] "" 0) of
         Ok (ProcessResult 0 out _) ->
-          (case Str.split 32 (Str.trim out) of
+          (case String.split 32 (String.trim out) of
              [pid, port] -> Ok { port = parseInt port, pid = parseInt pid }
            | _ -> Err "hostile peer printed {out}")
       | Ok (ProcessResult code _ err) -> Err "hostile peer exited {code}: {err}"
@@ -256,7 +258,7 @@ case5 base =
 
 # ---- 6. What a process that died mid-publication left is removed, not versioned
 
-tempNames dir = List.filter (fn n -> Str.startsWith ".qr-tmp-" n) (listNames dir).
+tempNames dir = List.filter (fn n -> String.startsWith ".qr-tmp-" n) (listNames dir).
 
 case6 base fault =
   root = fresh base "temp";
@@ -355,7 +357,7 @@ runSuite _ =
   qr = H.defaultQr Unit;
   with qr as H.QrBin in
     handle H.Process.run spec -> H.liveProcess spec in {
-      case with managed (H.tempDir "qrepo-fixes") as H.Repo in {
+      case with managed (H.managedTempDir "qrepo-fixes") as H.Repo in {
         runSuite Unit
       } of
         Ok _ -> Unit

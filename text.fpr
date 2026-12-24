@@ -5,7 +5,7 @@
 # joining the lines gives back the exact bytes.  Two lines are equal when
 # their bytes are, terminator included.
 L = use "std/list".
-M = use "std/map".
+M = use "std/sortedmap".
 O = use "std/option".
 S = use "std/string".
 Ord = use "std/order".
@@ -75,22 +75,22 @@ gaps diff xs ys anchors acc = case anchors of
 # The piles' tops are a linear Vector (written in place, std Vec): pile `at`
 # is its row, the binary search reads rows, and a new pile is a push.
 lis pairs =
-  (tails, back, n) = L.fold (fn st p -> lisStep st p) (Vec.new Unit, M.empty Ord.int, 0) pairs;
-  (last, t2) = if n == 0 then ((0, 0), tails) else Vec.get (n - 1) tails;
-  _ = Vec.free t2;
+  (tails, back, n) = L.fold (fn st p -> lisStep st p) (Vector.Lin.new Unit, M.empty Ord.int, 0) pairs;
+  (last, t2) = if n == 0 then ((0, 0), tails) else Vector.Lin.get (n - 1) tails;
+  _ = Vector.Lin.free t2;
   if n == 0 then [] else (case last of (i, _) -> chain back (i + 1) (O.Some last) []).
 lisStep st p = case st of (tails, back, n) -> (case p of (i, j) ->
   (at, t1) = place tails j 0 n n;
-  (prev, t2) = (if at == 0 then (O.None, t1) else (case Vec.get (at - 1) t1 of (q, t3) -> (O.Some q, t3)));
-  t4 = (if at == n then Vec.push (i, j) t2 else Vec.set at (i, j) t2);
+  (prev, t2) = (if at == 0 then (O.None, t1) else (case Vector.Lin.get (at - 1) t1 of (q, t3) -> (O.Some q, t3)));
+  t4 = (if at == n then Vector.Lin.push (i, j) t2 else Vector.Lin.set at (i, j) t2);
   (t4, M.insert i prev back, if at == n then n + 1 else n)).
 # the first pile whose top j is not below `j` (binary search over lo..hi)
-place : Vector (Int, Int) -> Int -> Int -> Int -> (remaining : Int | measure remaining) -> (Int, Vector (Int, Int)) .
+place : Vector 1 (Int, Int) -> Int -> Int -> Int -> (remaining : Int | measure remaining) -> (Int, Vector 1 (Int, Int)) .
 place tails j lo hi remaining = if lo >= hi then (lo, tails) else if remaining <= 0 then error "LIS interval did not shrink" else
   mid = (lo + hi) / 2;
-  (case Vec.get mid tails of
+  (case Vector.Lin.get mid tails of
       ((_, mj), t1) -> if mj < j then place t1 j (mid + 1) hi (remaining - 1) else place t1 j lo mid (remaining - 1)).
-chain : M.Map Int (O.Option (Int, Int)) -> (remaining : Int | measure remaining) -> O.Option (Int, Int) -> List (Int, Int) -> List (Int, Int) .
+chain : M.SortedMap Int (O.Option (Int, Int)) -> (remaining : Int | measure remaining) -> O.Option (Int, Int) -> List (Int, Int) -> List (Int, Int) .
 chain back remaining cur acc = case cur of
     O.None -> acc
   | O.Some (i, j) -> if remaining <= 0 then error "cyclic LIS predecessor" else chain back (remaining - 1) (M.getOr O.None i back) ((i, j) :: acc).
@@ -112,10 +112,10 @@ none = 0 - 1.
 myers am n bm m = if n == 0 or m == 0 then [] else
   backtrack (forward am n bm m 0 (M.insert 1 0 (M.empty Ord.int)) []) n m [].
 # the frontier before each step, newest first; the last is the step that finished
-forward : M.Map Int String -> (n : Int) -> M.Map Int String -> (m : Int) -> (d : Int | measure (n + m - d)) -> M.Map Int Int -> List (M.Map Int Int) -> List (M.Map Int Int) .
+forward : M.SortedMap Int String -> (n : Int) -> M.SortedMap Int String -> (m : Int) -> (d : Int | measure (n + m - d)) -> M.SortedMap Int Int -> List (M.SortedMap Int Int) -> List (M.SortedMap Int Int) .
 forward am n bm m d v trace = if d > n + m then error "Myers frontier exceeded the edit distance bound" else case step am n bm m d (0 - d) v of
   (v2, done) -> if done then v :: trace else forward am n bm m (d + 1) v2 (v :: trace).
-step : M.Map Int String -> Int -> M.Map Int String -> Int -> (d : Int) -> (k : Int | measure (d - k)) -> M.Map Int Int -> (M.Map Int Int, Bool) .
+step : M.SortedMap Int String -> Int -> M.SortedMap Int String -> Int -> (d : Int) -> (k : Int | measure (d - k)) -> M.SortedMap Int Int -> (M.SortedMap Int Int, Bool) .
 step am n bm m d k v = if k > d then (v, False) else
   x0 = if k == 0 - d then M.getOr 0 (k + 1) v
     else if k != d and M.getOr none (k - 1) v < M.getOr none (k + 1) v then M.getOr 0 (k + 1) v
@@ -123,9 +123,9 @@ step am n bm m d k v = if k > d then (v, False) else
   x = snake am n bm m x0 (x0 - k);
   v2 = M.insert k x v;
   if x >= n and x - k >= m then (v2, True) else step am n bm m d (k + 2) v2.
-snake : M.Map Int String -> (n : Int) -> M.Map Int String -> Int -> (x : Int | measure (n - x)) -> Int -> Int .
+snake : M.SortedMap Int String -> (n : Int) -> M.SortedMap Int String -> Int -> (x : Int | measure (n - x)) -> Int -> Int .
 snake am n bm m x y = if x < n and y < m then (if eqAt am bm x y then snake am n bm m (x + 1) (y + 1) else x) else x.
-backtrack : (trace : List (M.Map Int Int) | measure trace) -> Int -> Int -> List (Int, Int) -> List (Int, Int) .
+backtrack : (trace : List (M.SortedMap Int Int) | measure trace) -> Int -> Int -> List (Int, Int) -> List (Int, Int) .
 backtrack trace x y acc = case trace of
     [] -> acc
   | v :: rest ->
@@ -228,5 +228,5 @@ mergeGo pick rules base wo cs pos offO offT out hunks = case cs of
 # ---- Blame ---------------------------------------------------------------------
 # Which lines of `now` were already in `before`, and where: a map from a line
 # of `now` to its line in `before`.
-carried : List String -> List String -> M.Map Int Int .
+carried : List String -> List String -> M.SortedMap Int Int .
 carried before now = M.fromList Ord.int (L.map (fn p -> case p of (i, j) -> (j, i)) (matches before now)).

@@ -1,3 +1,5 @@
+profile sol, effects.
+
 # tests/harness.sol -- Shared effects, coeffects, and managed workspace/server
 # providers for QRepo Sol test and benchmark scripts.
 #
@@ -11,7 +13,7 @@
 # Effects:
 #   H.Process -- run (ProcessSpec String -> Result ProcessResult String)
 
-ServerHandle = { url : String, port : Int, pid : Int }.
+ServerHandle = Record { url : String, port : Int, pid : Int }.
 
 QrBin = Coeffect String.
 Repo = Coeffect String.
@@ -42,12 +44,12 @@ assertTrue cond msg = if cond then Unit else error "assertion failed: {msg}".
 nowUs : Unit -> Int.
 nowUs _ = Sys.mtime Unit / 10.
 
-tempDir : String -> { acquire : Unit -> Result String String, release : String -> Result Unit String }.
-tempDir prefix =
+managedTempDir : String -> { acquire : Unit -> Result String String, release : String -> Result Unit String }.
+managedTempDir prefix =
   { acquire = fn _ ->
       case Proc.runNow (ProcessSpec ["mktemp", "-d", "/tmp/{prefix}-XXXXXXXX"] "" [] "" 0) of
         Ok (ProcessResult 0 out _) ->
-          dir = Str.trim out;
+          dir = String.trim out;
           (case Proc.runNow (ProcessSpec ["perl", "-MPOSIX", "-e", dirWatcher, dir] "" [] "" 0) of
               Ok (ProcessResult 0 _ _) -> Ok dir
             | Ok (ProcessResult code _ err) -> Err "could not start the cleanup watcher for {dir} (exit {code}): {err}"
@@ -98,7 +100,7 @@ qrServer root port =
       argv = ["perl", "-MPOSIX", "-e", daemonize, logFile, qr, "--root", root, "serve", str port, "--address", "127.0.0.1"];
       case Proc.runNow (ProcessSpec argv "" [] "" 0) of
         Ok (ProcessResult 0 out _) ->
-          pid = parseInt (Str.trim out);
+          pid = parseInt (String.trim out);
           url = "http://127.0.0.1:{port}";
           waitCmd = "i=0; while [ $i -lt 100 ]; do nc -z 127.0.0.1 {port} >/dev/null 2>&1 && exit 0; kill -0 {pid} >/dev/null 2>&1 || exit 2; sleep 0.05; i=$((i+1)); done; exit 1";
           (case Proc.runNow (ProcessSpec ["/bin/sh", "-c", waitCmd] "" [] "" 0) of

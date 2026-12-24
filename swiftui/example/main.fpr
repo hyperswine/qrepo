@@ -9,7 +9,7 @@ Counter = use "counter".
 Host.next : Unit -> Result String String .
 Host.emit : String -> Unit .
 
-Window = { id : String, title : String, count : Int }.
+Window = Record { id : String, title : String, count : Int }.
 initial : List Window .
 initial = [{ id = "first", title = "FP-RISC Counter", count = 0 },
            { id = "second", title = "FP-RISC Counter 2", count = 0 }].

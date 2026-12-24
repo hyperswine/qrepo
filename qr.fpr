@@ -15,7 +15,7 @@ Glob = use "std/glob".
 J = use "std/json".
 S = use "std/string".
 L = use "std/list".
-M = use "std/map".
+M = use "std/sortedmap".
 O = use "std/option".
 R = use "std/result".
 Ord = use "std/order".
@@ -55,9 +55,9 @@ isDir p = need (Qfs.kind p) == 1.
 ls p = need (Qfs.list p).
 
 # string sets are Maps to Unit (std/set is retired in the v1.0 spec)
-keySet : List String -> M.Map String Unit .
+keySet : List String -> M.SortedMap String Unit .
 keySet xs = xs |> L.map (fn x -> (x, Unit)) |> M.fromList Ord.string.
-withKeys : List String -> M.Map String Unit -> M.Map String Unit .
+withKeys : List String -> M.SortedMap String Unit -> M.SortedMap String Unit .
 withKeys xs s = M.insertAll (L.map (fn x -> (x, Unit)) xs) s.
 
 need (Ok x) = x.
@@ -97,7 +97,7 @@ identity kind body = sha (kind + "\n" + body).
 allChars = S.allChars.
 
 hexChar c = (c >= 48 and c <= 57) or (c >= 97 and c <= 102).
-validId id = strlen id == 64 and allChars hexChar id.
+validId id = String.len id == 64 and allChars hexChar id.
 
 load : String -> String -> String -> String .
 load root kind id =
@@ -105,7 +105,7 @@ load root kind id =
   raw = get root ("objects/" + id);
   prefix = kind + "\n";
   _ = check (S.startsWith prefix raw and sha raw == id) "object integrity failure";
-  substr raw (strlen prefix) (strlen raw - strlen prefix).
+  String.sub raw (String.len prefix) (String.len raw - String.len prefix).
 
 save : String -> String -> String -> String -> Unit .
 save root kind body id =
@@ -171,7 +171,7 @@ validPath p =
 digitsOnly t = t != "" and allChars S.isDigit t.
 # ".qr-tmp-<pid>-<serial>", exactly as posix.c names them
 isTemp name | not (S.startsWith ".qr-tmp-" name) = False.
-isTemp name = case S.split "-" (substr name 8 (strlen name - 8)) of
+isTemp name = case S.split "-" (String.sub name 8 (String.len name - 8)) of
     [a, b] -> digitsOnly a and digitsOnly b
   | _ -> False.
 
@@ -239,7 +239,7 @@ status root =
 # in lines (a binary file is never read whole to be measured).
 textAt path offset =
   n = need (Qfs.size path) - offset;
-  not (S.contains (chr 0) (need (Qfs.readAt path offset (if n < 8192 then n else 8192)))).
+  not (S.contains (String.fromCode 0) (need (Qfs.readAt path offset (if n < 8192 then n else 8192)))).
 
 # one changed path: how it changed, and for text, lines added and removed
 # and how many lines the checkpoint had (an editor can judge "most of it went")
@@ -494,7 +494,7 @@ portOf value = case S.toInt value of
   | Err _ -> Program.fail 2 "invalid port".
 
 frame : String -> String .
-frame body = Bin.putU32be (strlen body) + body.
+frame body = Bin.putU32be (String.len body) + body.
 
 countOf : J.Value -> O.Option Int .
 countOf header = case J.field "objects" header of
@@ -552,7 +552,7 @@ each f xs = L.each (fn x -> Sys.arena (fn u -> f x)) xs.
 validateState state =
   each (fn item ->
     (p, id) = item;
-    _ = check (validPath p and not (S.contains (chr 0) p)) "unsafe remote path";
+    _ = check (validPath p and not (S.contains (String.fromCode 0) p)) "unsafe remote path";
     _ = check (validId (text id)) "invalid blob id";
     checkPrefixes (S.split "/" p) "" state) (pairs state).
 
@@ -645,13 +645,13 @@ ids _ = [].
 # Neither is part of the format: deleted, they are rebuilt.
 cacheLine fields =
   body = S.join " " fields;
-  body + " " + substr (sha body) 0 16 + "\n".
+  body + " " + String.sub (sha body) 0 16 + "\n".
 
 parseCacheLine line = case line |> S.split " " |> L.reverse of
     check :: rev ->
       fields = L.reverse rev;
       body = S.join " " fields;
-      if not (L.isEmpty fields) and substr (sha body) 0 16 == check then O.Some fields else O.None
+      if not (L.isEmpty fields) and String.sub (sha body) 0 16 == check then O.Some fields else O.None
   | [] -> O.None.
 
 cacheEntries root name =
@@ -705,7 +705,7 @@ reachDown g target floor todo seen = case todo of
 
 # Two walks at once, newest generation first, each commit carrying flags for
 # which side reaches it.  A queue is a list kept in descending generation.
-enqueue : M.Map String (Int, List String) -> (q : List (Int, String, Int) | measure q) -> String -> Int -> List (Int, String, Int) .
+enqueue : M.SortedMap String (Int, List String) -> (q : List (Int, String, Int) | measure q) -> String -> Int -> List (Int, String, Int) .
 enqueue g q id flags = case q of
     [] -> [(genIn g id, id, flags)]
   | (n, x, f) :: rest ->
@@ -872,7 +872,7 @@ workspaceWrite root tip request =
         if expected != tip then workspaceResult 412 [("ok", J.Boolean False),
             ("error", J.Text "published revision changed"), ("revision", J.Text tip)]
         else if not (workspacePath path) or message == "" or not (Qfs.isUtf8 message) then workspaceErr 400 "valid path and checkpoint message required"
-        else if strlen body > workspaceTextLimit then workspaceErr 413 "file exceeds the workspace text limit"
+        else if String.len body > workspaceTextLimit then workspaceErr 413 "file exceeds the workspace text limit"
         else if not (Qfs.isUtf8 body) then workspaceErr 422 "file is not UTF-8 text"
         else publishWorkspaceFile root tip path body message
     | _ -> workspaceErr 400 "write requires expected revision, path, text, and message".
@@ -953,7 +953,7 @@ nextConnection (Tcp.Listener f) poller =
       | Err "again" -> nextConnection (Tcp.Listener f) poller
       | Err why ->
           if S.startsWith "busy: " why then
-            _ = logLine "accept: {substr why 6 (strlen why - 6)} (still serving)";
+            _ = logLine "accept: {String.sub why 6 (String.len why - 6)} (still serving)";
             _ = Sys.sleepUs 20000;
             nextConnection (Tcp.Listener f) poller
           else Err why).
@@ -966,15 +966,15 @@ serveOne exe root token conn n = case readHead conn "" of
 # the request head, and whatever of the body came with it
 readHead conn acc =
   i = strIndexOf "\r\n\r\n" acc;
-  if i >= 0 then Ok (substr acc 0 i, substr acc (i + 4) (strlen acc - i - 4))
-  else if strlen acc > 65536 then Err "too large"
+  if i >= 0 then Ok (String.sub acc 0 i, String.sub acc (i + 4) (String.len acc - i - 4))
+  else if String.len acc > 65536 then Err "too large"
   else ST.readWithin 30000 65536 conn |> R.andThen (fn more ->
-    if strlen more == 0 then Err "closed" else readHead conn (acc + more)).
+    if String.len more == 0 then Err "closed" else readHead conn (acc + more)).
 
 headerOf name lines =
   lines
-  |> L.find (fn l -> i = strIndexOf ":" l; i > 0 and S.toLower (substr l 0 i) == name)
-  |> O.map (fn l -> i = strIndexOf ":" l; substr l (i + 1) (strlen l - i - 1) |> S.trim)
+  |> L.find (fn l -> i = strIndexOf ":" l; i > 0 and S.toLower (String.sub l 0 i) == name)
+  |> O.map (fn l -> i = strIndexOf ":" l; String.sub l (i + 1) (String.len l - i - 1) |> S.trim)
   |> O.withDefault "".
 
 authorized token presented = sha ("Bearer " + token) == sha presented.
@@ -991,7 +991,7 @@ handle exe root token conn headText rest n = case S.split "\r\n" headText of
         else (case S.toInt (headerOf "content-length" headers) of
             Err _ -> reply conn 411 "a Content-Length is required"
           | Ok len ->
-              if len < strlen rest then reply conn 400 "more body than Content-Length says"
+              if len < String.len rest then reply conn 400 "more body than Content-Length says"
               else if direct and len > workspaceBodyLimit then reply conn 413 "workspace request exceeds the body limit"
               else exchange exe root conn rest len n direct)
     | _ -> reply conn 400 "a request line was expected").
@@ -1002,7 +1002,7 @@ exchange exe root conn rest len n direct =
   outPath = serveDir root + "/out-" + tag;
   _ = need (Qfs.append inPath rest);
   _ = serveState root "receiving request {n}'s body ({len} bytes)";
-  got = receiveBody conn inPath (len - strlen rest);
+  got = receiveBody conn inPath (len - String.len rest);
   _ = if got == 2 then reply conn 507 "the server could not store the request"
       else if got != 0 then Unit
       else runWorker exe root conn inPath outPath n direct;
@@ -1029,7 +1029,7 @@ receiveBody conn path remaining =
   else
     got = Sys.arena (fn u -> case ST.readWithin 30000 (if remaining < 65536 then remaining else 65536) conn of
         Err _ -> 0
-      | Ok bytes -> if strlen bytes == 0 then 0 else case Qfs.append path bytes of Ok _ -> strlen bytes | Err _ -> -1);
+      | Ok bytes -> if String.len bytes == 0 then 0 else case Qfs.append path bytes of Ok _ -> String.len bytes | Err _ -> -1);
     if got == 0 then 1
     else if got < 0 then 2
     else receiveBody conn path (remaining - got).
@@ -1069,7 +1069,7 @@ reasonOf _   = "Internal Server Error".
 reply conn code why =
   body = why + "\n";
   extra = if code == 401 then "WWW-Authenticate: Bearer\r\n" else "";
-  _ = ST.write ("HTTP/1.1 {code} {reasonOf code}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {strlen body}\r\n" + extra + "Connection: close\r\n\r\n" + body) conn;
+  _ = ST.write ("HTTP/1.1 {code} {reasonOf code}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {String.len body}\r\n" + extra + "Connection: close\r\n\r\n" + body) conn;
   Unit.
 
 makeServerToken root =
@@ -1088,7 +1088,7 @@ urlOf arg | digitsOnly arg = "http://127.0.0.1:{portOf arg}".
 urlOf arg =
   _ = check (S.startsWith "http://" arg or S.startsWith "https://" arg) "a remote is a port (on this machine) or an http:// or https:// URL";
   _ = check (allChars (fn c -> c > 32 and c < 127) arg) "a remote URL is printable ASCII without spaces";
-  if S.endsWith "/" arg then substr arg 0 (strlen arg - 1) else arg.
+  if S.endsWith "/" arg then String.sub arg 0 (String.len arg - 1) else arg.
 
 remoteUrl root =
   cfg = get root "remote.json" |> parse;
@@ -1292,7 +1292,7 @@ mergeBodies root rules oursFirst path base l r =
           Ok v -> saved (encode v)
         | Err why -> Err (conflictOf path "json" why []))
     | O.None ->
-        if S.contains (chr 0) b or S.contains (chr 0) lb or S.contains (chr 0) rb
+        if S.contains (String.fromCode 0) b or S.contains (String.fromCode 0) lb or S.contains (String.fromCode 0) rb
           then Err (conflictOf path "binary" "both sides changed a binary file" [])
         else case T.merge3 rules oursFirst (T.linesOf b) (T.linesOf lb) (T.linesOf rb) of
             Ok lines -> saved (T.textOf lines)
@@ -1355,7 +1355,7 @@ pullWith root =
           ("files", J.Sequence conflicts)]));
         Conflicted conflicts.
 
-stripNl x = if S.endsWith "\n" x then substr x 0 (strlen x - 1) else x.
+stripNl x = if S.endsWith "\n" x then String.sub x 0 (String.len x - 1) else x.
 
 # a hunk's side as one line of text: its lines, without their newlines, joined by " / "
 sideText v = case field "text" v |> seqValues |> L.map (fn t -> t |> text |> stripNl) of
@@ -1577,7 +1577,7 @@ blameFile root path json =
     authors = used |> L.map (fn c -> (c, text (field "author" (record root c)))) |> M.fromList Ord.string;
     L.zip perLine lines |> L.each (fn pair ->
       (c, line) = pair;
-      prefix = if c == "" then "uncommitted        " else substr c 0 8 + " " + S.padRight 10 " " (M.getOr "" c authors);
+      prefix = if c == "" then "uncommitted        " else String.sub c 0 8 + " " + S.padRight 10 " " (M.getOr "" c authors);
       print (prefix + " | " + stripNl line)).
 
 # Each step loads the two versions and diffs them in an arena of its own;

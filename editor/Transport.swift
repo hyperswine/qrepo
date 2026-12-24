@@ -10,11 +10,17 @@ struct Frame: Decodable, Sendable {
     let autoSync: Bool
     let autoSyncReady: Bool
     let effect: String
+    let right: Bool
+    let peer: Node?
+    let peerPath: String
+    let peerRevision: Int
+    let peerDirty: Bool
     let tree: Node
 }
 
 struct Event: Encodable {
     let event: String
+    var pane: String? = nil
     var root: String? = nil
     var path: String? = nil
     var revision: Int? = nil

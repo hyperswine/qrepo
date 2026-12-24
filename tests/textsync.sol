@@ -1,3 +1,5 @@
+profile sol, effects.
+
 # tests/textsync.sol -- Text merging and sync integration tests
 # Ported from the former textsync.py.
 #
@@ -51,7 +53,7 @@ findByPath target xs =
   | Nil -> error "path '{target}' not found in JSON list".
 
 splitLines text =
-  raw = Str.split 10 text;
+  raw = String.split 10 text;
   n = List.len raw;
   if n > 0 and (raw ! (n - 1)) == "" then List.take (n - 1) raw else raw.
 
@@ -133,37 +135,37 @@ stageConcurrentAppends a b =
     hunk = (jArr "hunks" c0) ! 0;
     _ = H.assertTrue (jStrList (jArr "text" (jGet "base" hunk)) == [] and jStrList (jArr "text" (jGet "ours" hunk)) == ["- plums\n"] and jStrList (jArr "text" (jGet "theirs" hunk)) == ["- pears\n"]) "append hunk contents";
     _ = H.assertTrue (jTruthy (jGet "conflicts" (js b ["status"])) and jStr "path" ((jArr "files" (js b ["conflicts"])) ! 0) == "todo.txt") "conflict recorded";
-    _ = H.assertTrue (Str.endsWith "- plums\n" (readFile b "todo.txt")) "working file untouched on conflict";
+    _ = H.assertTrue (String.endsWith "- plums\n" (readFile b "todo.txt")) "working file untouched on conflict";
     _ = H.qrOk b ["config", "merge-rules", "on"];
     r2 = js b ["sync"];
     _ = H.assertTrue (jStr "state" r2 == "synced" and jStr "pulled" r2 == "merged") "append merged with rules on";
-    _ = H.assertTrue (Str.endsWith "- pears\n- plums\n" (readFile b "todo.txt")) "remote lines placed first";
-    _ = H.assertTrue (Str.trim (H.qrOk b ["conflicts"]) == "no conflicts") "conflicts cleared";
+    _ = H.assertTrue (String.endsWith "- pears\n- plums\n" (readFile b "todo.txt")) "remote lines placed first";
+    _ = H.assertTrue (String.trim (H.qrOk b ["conflicts"]) == "no conflicts") "conflicts cleared";
     _ = js a ["sync"];
     print "Concurrent appends: a conflict without the rules, the remote's first with them: PASS"
   }.
 
 stageSameLineConflict a b =
   stage "Same-Line Conflict & In-Progress Resolution" {
-    _ = writeFile a "todo.txt" (Str.replace "- eggs" "- 6 eggs" (readFile a "todo.txt"));
+    _ = writeFile a "todo.txt" (String.replace "- eggs" "- 6 eggs" (readFile a "todo.txt"));
     _ = js a ["sync"];
-    _ = writeFile b "todo.txt" (Str.replace "- eggs" "- 12 eggs" (readFile b "todo.txt"));
+    _ = writeFile b "todo.txt" (String.replace "- eggs" "- 12 eggs" (readFile b "todo.txt"));
     r = jsCode b ["sync"] 3;
     hunk = (jArr "hunks" ((jArr "conflicts" r) ! 0)) ! 0;
     _ = H.assertTrue (jStrList (jArr "text" (jGet "ours" hunk)) == ["- 12 eggs\n"] and jStrList (jArr "text" (jGet "theirs" hunk)) == ["- 6 eggs\n"]) "same-line hunk";
     remote = jStr "remote" (js b ["conflicts"]);
     theirs = H.qrOk b ["show", remote, "todo.txt"];
-    _ = writeFile b "todo.txt" (Str.replace "- 6 eggs" "- 6 or 12 eggs" theirs);
+    _ = writeFile b "todo.txt" (String.replace "- 6 eggs" "- 6 or 12 eggs" theirs);
     before = case js b ["history"] of J.JArr (x :: _) -> jStr "id" x | _ -> error "empty history";
     r2 = jsCode b ["sync"] 3;
     after = case js b ["history"] of J.JArr (x :: _) -> jStr "id" x | _ -> error "empty history";
     _ = H.assertTrue (not (jTruthy (jGet "committed" r2)) and after == before) "sync leaves resolution alone";
-    _ = H.assertTrue (Str.contains "6 or 12 eggs" (readFile b "todo.txt")) "resolution text preserved";
+    _ = H.assertTrue (String.contains "6 or 12 eggs" (readFile b "todo.txt")) "resolution text preserved";
     _ = H.qrOk b ["commit-merge", "eggs: both"];
     _ = H.assertTrue (not (jTruthy (jGet "conflicts" (js b ["status"])))) "conflicts cleared after commit-merge";
     _ = H.assertTrue (jStr "state" (js b ["sync"]) == "synced") "post-merge sync";
     _ = js a ["sync"];
-    _ = H.assertTrue (readFile a "todo.txt" == readFile b "todo.txt" and Str.contains "- 6 or 12 eggs\n" (readFile a "todo.txt")) "a and b share resolved text";
+    _ = H.assertTrue (readFile a "todo.txt" == readFile b "todo.txt" and String.contains "- 6 or 12 eggs\n" (readFile a "todo.txt")) "a and b share resolved text";
     print "Same line changed two ways: a conflict; a resolution in progress is left alone: PASS"
   }.
 
@@ -223,7 +225,7 @@ stageBlame a =
     _ = H.assertTrue (blameAuthor bl ls "- plums" == "phone") "blame plums";
     _ = H.assertTrue (blameAuthor bl ls "- 6 or 12 eggs" == "phone") "blame 6 or 12 eggs";
     textBlame = splitLines (H.qrOk a ["blame", "todo.txt"]);
-    _ = H.assertTrue (Str.startsWith "uncommitted" (lastItem textBlame)) "text blame ends with uncommitted";
+    _ = H.assertTrue (String.startsWith "uncommitted" (lastItem textBlame)) "text blame ends with uncommitted";
     _ = H.qrCode a ["blame", "missing.txt"] 1;
     print "Blame: lines traced through merges to their checkpoint and device: PASS"
   }.
@@ -232,10 +234,10 @@ stageResolve a b =
   stage "Resolve Choices & Commit-Merge Validation" {
     _ = js a ["sync"];
     _ = js b ["sync"];
-    _ = writeFile a "todo.txt" (Str.replace "- tea" "- green tea" (readFile a "todo.txt"));
+    _ = writeFile a "todo.txt" (String.replace "- tea" "- green tea" (readFile a "todo.txt"));
     _ = writeFile a "ideas.txt" (readFile a "ideas.txt" + "laptop idea\n");
     _ = js a ["sync"];
-    _ = writeFile b "todo.txt" (Str.replace "Groceries" "GROCERIES" (Str.replace "- tea" "- black tea" (readFile b "todo.txt")));
+    _ = writeFile b "todo.txt" (String.replace "Groceries" "GROCERIES" (String.replace "- tea" "- black tea" (readFile b "todo.txt")));
     _ = jsCode b ["sync"] 3;
     rec = js b ["conflicts"];
     _ = H.assertTrue (jStr "localAuthor" rec == "phone" and jStr "remoteAuthor" rec == "laptop") "conflict authors";
@@ -244,19 +246,19 @@ stageResolve a b =
       (pick, want) = item;
       _ = H.qrOk b ["resolve", "todo.txt", pick];
       t = readFile b "todo.txt";
-      H.assertTrue (Str.contains want t and Str.startsWith "GROCERIES" t and (Str.contains "black" want or not (Str.contains "black" t))) "resolve {pick}"
+      H.assertTrue (String.contains want t and String.startsWith "GROCERIES" t and (String.contains "black" want or not (String.contains "black" t))) "resolve {pick}"
     );
     _ = List.each checkPick [("ours", "- black tea\n"), ("theirs", "- green tea\n"), ("both", "- green tea\n- black tea\n")];
 
     _ = H.qrCode b ["resolve", "todo.txt", "sideways"] 2;
     _ = H.qrCode b ["resolve", "ideas.txt", "ours"] 1;
-    _ = H.assertTrue (not (Str.contains "laptop idea" (readFile b "ideas.txt"))) "non-conflicting file not prematurely updated";
+    _ = H.assertTrue (not (String.contains "laptop idea" (readFile b "ideas.txt"))) "non-conflicting file not prematurely updated";
     _ = writeFile b "stray.txt" "x";
     strayMsg = H.qrCode b ["commit-merge", "tea"] 1;
-    _ = H.assertTrue (Str.contains "changed outside the conflicting files: stray.txt" strayMsg) "stray file blocks commit-merge";
+    _ = H.assertTrue (String.contains "changed outside the conflicting files: stray.txt" strayMsg) "stray file blocks commit-merge";
     _ = H.rmFile "{b}/stray.txt";
     _ = H.qrOk b ["commit-merge", "tea: both"];
-    _ = H.assertTrue (Str.contains "laptop idea" (readFile b "ideas.txt") and not (jTruthy (jGet "conflicts" (js b ["status"])))) "commit-merge applies remote non-conflicting files";
+    _ = H.assertTrue (String.contains "laptop idea" (readFile b "ideas.txt") and not (jTruthy (jGet "conflicts" (js b ["status"])))) "commit-merge applies remote non-conflicting files";
     _ = H.assertTrue (List.len (jArr "changes" (js b ["status"])) == 0) "clean workspace after commit-merge";
     h0 = case js b ["history"] of J.JArr (x :: _) -> x | _ -> error "empty history";
     _ = H.assertTrue (List.len (jArr "parents" h0) == 2 and jStr "author" h0 == "phone" and jStr "message" h0 == "tea: both") "merge commit has 2 parents";
@@ -311,7 +313,7 @@ runSuite _ =
   qr = H.defaultQr Unit;
   with qr as H.QrBin in
     handle H.Process.run spec -> H.liveProcess spec in {
-      case with managed (H.tempDir "qrepo-textsync-test") as H.Repo in {
+      case with managed (H.managedTempDir "qrepo-textsync-test") as H.Repo in {
         runSuite Unit
       } of
         Ok _ -> Unit

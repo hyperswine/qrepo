@@ -8,12 +8,30 @@ fpr sol editor/build.sol
 open "build/QRepo Editor.app"
 ```
 
-Build on Apple Silicon. The default build uses the FP-RISC 0.18.0 release
+Build on Apple Silicon. The default build uses the FP-RISC 0.24.0 release
 [`fpr.toml`](../fpr.toml) pins (or `deps/fprisc` at
 [`fprisc.rev`](../fprisc.rev) when `fpr sol fetch-fprisc.sol` has built it). An explicit `FPR` override
 must support `fpr build --embed`.
 The bundle contains the native ExtBase/POSIX editor library and the Base/POSIX
 `qr` executable.
+
+## Notes and columns
+
+- **File → Open Recent** lists up to eight successfully opened local workspaces.
+  The start screen shows the latest four. **Clear Menu** removes these paths
+  from the app's local preferences. Server addresses are excluded.
+- **⌘N** creates and opens an empty Markdown or plain text note at the workspace
+  root. Choose the format or include the extension. Existing files are protected.
+- **⌘\** opens a second column. Choose a different file from the sidebar or
+  create one with **⌘N**. Drag the divider to resize. Each column keeps its own
+  text, Markdown mode and history. The highlighted header identifies the target
+  for the sidebar and **⌘S**. Hover over a column for Save and Split controls.
+- Use **⌘\** again to keep the active column. Save or resolve the other draft
+  first. Close the split before switching workspaces, checkpointing or syncing.
+  Automatic sync pauses while split. New notes and split editing require a
+  local workspace without pending conflicts.
+
+## Workspace workflow
 
 1. Select a format 2 repository with **Open Workspace**. To make a scratch
    workspace, add a text file to a new directory and run

@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 env:
-  FPRISC_VERSION: 0.18.0
-  FPRISC_SHA256: ab88bfc7a15b4c5a43c07f055213993b319c0adda2ca3f558454ad72883f6182
+  FPRISC_VERSION: 0.24.0
+  FPRISC_SHA256: 5d6a980e280c77abd85b7d32c0f23c91fb29bb2b63f1af8ef63699c41ca07e1f
 
 jobs:
   editor:

@@ -1,3 +1,5 @@
+profile sol, effects.
+
 # tests/sync.sol -- Documents sync (2026-10-04): tokens, ignore patterns,
 # history caches, collection, and the streaming bound
 # Ported from the former sync.py.  Disposable roots and ephemeral ports.
@@ -41,7 +43,7 @@ succeeds argv =
 # ---- File helpers ------------------------------------------------------------
 
 splitLines text =
-  raw = Str.split 10 text;
+  raw = String.split 10 text;
   n = List.len raw;
   if n > 0 and (raw ! (n - 1)) == "" then List.take (n - 1) raw else raw.
 
@@ -49,11 +51,11 @@ joinLines xs = List.fold (fn acc l -> acc + l + "\n") "" xs.
 
 lastItem xs = xs ! (List.len xs - 1).
 
-dropPrefix n s = substr s n (strlen s - n).
+dropPrefix n s = String.sub s n (String.len s - n).
 
 replaceFirst old new s =
-  i = Str.indexOf old s;
-  if i < 0 then s else substr s 0 i + new + dropPrefix (i + strlen old) s.
+  i = String.indexOf old s;
+  if i < 0 then s else String.sub s 0 i + new + dropPrefix (i + String.len old) s.
 
 writeIn root name text =
   _ = runCmd ["/bin/sh", "-c", "mkdir -p \"$(dirname \"$1\")\"", "sh", "{root}/{name}"];
@@ -67,7 +69,7 @@ fresh base name =
 listDir dir = splitLines (runCmd ["ls", "-A", dir]).
 
 # group and other permission bits are all clear (st_mode & 0o077 == 0)
-privateMode path = substr (runCmd ["ls", "-ld", path]) 4 6 == "------".
+privateMode path = String.sub (runCmd ["ls", "-ld", path]) 4 6 == "------".
 
 contains xs x = List.any (fn y -> y == x) xs.
 
@@ -75,7 +77,7 @@ setEq xs ys =
   List.len xs == List.len ys and List.all (fn x -> contains ys x) xs and List.all (fn y -> contains xs y) ys.
 
 statusPaths prefix out =
-  List.map (fn l -> dropPrefix 2 l) (List.filter (fn l -> Str.startsWith prefix l) (splitLines out)).
+  List.map (fn l -> dropPrefix 2 l) (List.filter (fn l -> String.startsWith prefix l) (splitLines out)).
 
 sha256hex text = Hex.encode (Sha256.bytes (unwrap (Utf8.encode text))).
 
@@ -96,7 +98,7 @@ jStr k j = case jGet k j of J.JStr s -> s | _ -> "".
 # an object file is "<kind>\n<json>"
 objectJson root id =
   text = readNow "{root}/.qrepo/objects/{id}";
-  parseJson "object {id}" (dropPrefix (Str.indexOf "\n" text + 1) text).
+  parseJson "object {id}" (dropPrefix (String.indexOf "\n" text + 1) text).
 
 # ---- HTTP helpers (remote.py's post and rpc) ---------------------------------
 
@@ -125,20 +127,20 @@ headOp = [("version", J.JNum 3), ("op", J.JStr "head")].
 # ---- Peak resident set of one qr command, in bytes ---------------------------
 
 rssLine darwin line =
-  if darwin then Str.contains "maximum resident set size" line
-  else Str.contains "Maximum resident set size" line.
+  if darwin then String.contains "maximum resident set size" line
+  else String.contains "Maximum resident set size" line.
 
 peakRss root argv =
   qr = get H.QrBin;
-  darwin = Str.trim (runCmd ["uname", "-s"]) == "Darwin";
+  darwin = String.trim (runCmd ["uname", "-s"]) == "Darwin";
   flag = if darwin then "-l" else "-v";
   spec = ProcessSpec ("/usr/bin/time" :: flag :: qr :: "--root" :: root :: argv) "" [] "" 300000;
   case perform H.Process.run spec of
     Ok (ProcessResult 0 _ err) ->
       (case List.filter (fn l -> rssLine darwin l) (splitLines err) of
         line :: _ ->
-          if darwin then parseInt ((Str.split 32 (Str.trim line)) ! 0)
-          else 1024 * parseInt (Str.trim (dropPrefix (Str.indexOf ":" line + 1) line))
+          if darwin then parseInt ((String.split 32 (String.trim line)) ! 0)
+          else 1024 * parseInt (String.trim (dropPrefix (String.indexOf ":" line + 1) line))
       | Nil -> error "no peak RSS reported for qr {argv}: {err}")
   | Ok (ProcessResult code out err) -> error "qr {argv} exited {code}: {out}{err}"
   | Err msg -> error "/usr/bin/time qr {argv}: {msg}".
@@ -158,13 +160,13 @@ stageTokens base =
     _ = writeIn server "a.txt" "one";
     _ = cmd server ["commit", "seed"];
     out = cmdFail server ["serve", str (H.pickPort Unit), "--address", "0.0.0.0"];
-    _ = H.assertTrue (Str.contains "needs a token" out) "serve off loopback needs a token: {out}";
+    _ = H.assertTrue (String.contains "needs a token" out) "serve off loopback needs a token: {out}";
     _ = cmd server ["serve-token"];
     tokenFile = "{server}/.qrepo/server-token";
-    token = Str.trim (readNow tokenFile);
-    _ = H.assertTrue (strlen token == 64 and privateMode tokenFile) "server token is 64 chars and private";
+    token = String.trim (readNow tokenFile);
+    _ = H.assertTrue (String.len token == 64 and privateMode tokenFile) "server token is 64 chars and private";
     _ = cmd server ["serve-token"];
-    _ = H.assertTrue (Str.trim (readNow tokenFile) == token) "a second serve-token keeps the token";
+    _ = H.assertTrue (String.trim (readNow tokenFile) == token) "a second serve-token keeps the token";
     _ = case with managed (H.qrServer server (H.pickPort Unit)) as H.Server in {
       s = get H.Server;
       bearer = [("Authorization", "Bearer " + token)];
@@ -172,17 +174,17 @@ stageTokens base =
       _ = H.assertTrue (st0 == 401) "an empty POST without a token is 401 (got {st0})";
       _ = (case rpc s.port headOp [] of
             Ok _ -> error "a request without a token was answered"
-          | Err e -> H.assertTrue (Str.contains "HTTP 401" e) "unauthorized rpc: {e}");
+          | Err e -> H.assertTrue (String.contains "HTTP 401" e) "unauthorized rpc: {e}");
       _ = (case rpc s.port headOp bearer of
             Ok hdr -> H.assertTrue (jStr "head" hdr == H.head server) "rpc head with the token"
           | Err e -> error "rpc with the token failed: {e}");
-      (st1, _) = post s.port (Bytes.empty Unit) [("Authorization", "Bearer " + substr token 0 63)];
+      (st1, _) = post s.port (Bytes.empty Unit) [("Authorization", "Bearer " + String.sub token 0 63)];
       _ = H.assertTrue (st1 == 401) "a truncated token is 401 (got {st1})";
       (st2, _) = post s.port (Bytes.empty Unit) [("Authorization", token)];
       _ = H.assertTrue (st2 == 401) "a token without Bearer is 401 (got {st2})";
       a0 = fresh base "token-a";
       out1 = cmdFail a0 ["clone", str s.port];
-      _ = H.assertTrue (Str.contains "HTTP 401" out1) "clone without a token: {out1}";
+      _ = H.assertTrue (String.contains "HTTP 401" out1) "clone without a token: {out1}";
       a = fresh base "token-a2";
       _ = cmdIn a ["clone", "http://127.0.0.1:{s.port}/", "--token-stdin"] (token + "\n") True;
       _ = H.assertTrue (H.head a == H.head server and readNow "{a}/a.txt" == "one") "clone with --token-stdin";
@@ -192,10 +194,10 @@ stageTokens base =
       _ = cmd a ["push"];
       _ = H.assertTrue (H.head a == H.head server) "push with the token";
       _ = cmdIn a ["remote", str s.port, "--token-stdin"] "wrong" True;
-      _ = H.assertTrue (Str.contains "HTTP 401" (cmdFail a ["fetch"])) "fetch with a wrong token is 401";
-      _ = H.assertTrue (Str.contains "not printable" (cmdIn a ["remote", str s.port, "--token-stdin"] "a b\n" False)) "unprintable token refused";
-      _ = H.assertTrue (Str.contains "printable ASCII" (cmdFail a ["remote", "http://x y"])) "unprintable URL refused";
-      _ = H.assertTrue (Str.contains "a remote is a port" (cmdFail a ["remote", "ftp://example"])) "ftp URL refused";
+      _ = H.assertTrue (String.contains "HTTP 401" (cmdFail a ["fetch"])) "fetch with a wrong token is 401";
+      _ = H.assertTrue (String.contains "not printable" (cmdIn a ["remote", str s.port, "--token-stdin"] "a b\n" False)) "unprintable token refused";
+      _ = H.assertTrue (String.contains "printable ASCII" (cmdFail a ["remote", "http://x y"])) "unprintable URL refused";
+      _ = H.assertTrue (String.contains "a remote is a port" (cmdFail a ["remote", "ftp://example"])) "ftp URL refused";
       spool = "{a}/.qrepo/spool/client";
       H.assertTrue (succeeds ["test", "-d", spool] and listDir spool == []) "client spool is empty"
     } of
@@ -229,10 +231,10 @@ stageIgnore base =
     _ = cmd r ["init"];
     _ = List.each (fn f -> writeIn r f f) ignoreFiles;
     _ = List.each (fn rule -> ( _ = cmd r ["ignore", rule]; Unit )) [".DS_Store", "*.tmp", "/notes.txt", "docs/*.bak", "build/", "v?.md"];
-    _ = List.each (fn bad -> H.assertTrue (Str.contains "ignore expects a pattern" (cmdFail r ["ignore", bad])) "ignore refuses '{bad}'") ["../x", "a//b", ".", "/", ""];
+    _ = List.each (fn bad -> H.assertTrue (String.contains "ignore expects a pattern" (cmdFail r ["ignore", bad])) "ignore refuses '{bad}'") ["../x", "a//b", ".", "/", ""];
     _ = cmd r ["commit", "patterns"];
     status = cmd r ["status"];
-    _ = H.assertTrue (Str.startsWith "clean" status) "status after commit is clean: {status}";
+    _ = H.assertTrue (String.startsWith "clean" status) "status after commit is clean: {status}";
     _ = List.each (fn f -> H.rmFile "{r}/{f}") (List.append ignoreFiles [".qrepoignore"]);
     deleted = statusPaths "D " (cmd r ["status"]);
     _ = H.assertTrue (setEq deleted ["docs/notes.txt", "docs/deep/y.bak", "x.bak", "v22.md", "keep.md", ".qrepoignore"]) "deleted set: {deleted}";
@@ -270,7 +272,7 @@ stageDefaults base =
       _ = cmd e2 ["init"];
       _ = writeNow "{e2}/.qrepoignore" "mine\n";
       _ = cmd e2 ["remote", str s.port];
-      H.assertTrue (Str.contains "dirty working copy" (cmdFail e2 ["pull"])) "an edited default refuses the pull"
+      H.assertTrue (String.contains "dirty working copy" (cmdFail e2 ["pull"])) "an edited default refuses the pull"
     } of
       Ok _ -> Unit
     | Err why -> error "defaults server session failed: {why}";
@@ -302,13 +304,13 @@ stageCaches base =
       # alter one generation, tear the last line: both fail their check
       ls = splitLines (readNow graph);
       altered = replaceFirst " 1 " " 999 " (ls ! 0) :: List.drop 1 ls;
-      _ = writeNow graph (joinLines altered + substr (lastItem ls) 0 30);
+      _ = writeNow graph (joinLines altered + String.sub (lastItem ls) 0 30);
       _ = writeNow "{a}/n.txt" "local\n";
       _ = cmd a ["commit", "local"];
       _ = writeNow "{server}/n.txt" "server\n";
       _ = cmd server ["commit", "server"];
       # the base was found: same line, both sides
-      _ = H.assertTrue (Str.contains "merge conflict" (cmdFail a ["pull"])) "pull finds the base and conflicts";
+      _ = H.assertTrue (String.contains "merge conflict" (cmdFail a ["pull"])) "pull finds the base and conflicts";
       _ = cmd a ["resolve", "n.txt", "ours"];
       _ = cmd a ["commit-merge", "mine"];
       _ = cmd a ["push"];
@@ -331,10 +333,10 @@ stageCaches base =
       _ = runCmd ["cp", "{objects}/{blob}", saved];
       _ = H.rmFile "{objects}/{blob}";
       before = listDir objects;
-      _ = H.assertTrue (Str.contains "missing object" (cmdFail a ["gc"])) "gc reports the missing object";
+      _ = H.assertTrue (String.contains "missing object" (cmdFail a ["gc"])) "gc reports the missing object";
       _ = H.assertTrue (listDir objects == before) "gc removed nothing";
       _ = runCmd ["cp", saved, "{objects}/{blob}"];
-      H.assertTrue (Str.contains "removed" (cmd a ["gc"])) "gc succeeds once the object is back"
+      H.assertTrue (String.contains "removed" (cmd a ["gc"])) "gc succeeds once the object is back"
     } of
       Ok _ -> Unit
     | Err why -> error "cache server session failed: {why}";
@@ -357,7 +359,7 @@ stageCollection base =
     _ = writeNow "{objects}/.qr-tmp-1-1" "remains";
     before = listDir objects;
     out = cmd r ["gc"];
-    _ = H.assertTrue (Str.contains "removed 2 unreachable objects" out) "gc removes 2: {out}";
+    _ = H.assertTrue (String.contains "removed 2 unreachable objects" out) "gc removes 2: {out}";
     _ = H.assertTrue (listDir objects == List.filter (fn f -> f != strayId and f != ".qr-tmp-1-1") before) "only the stray and the temp went";
     _ = H.assertTrue (cmd r ["show", "first", "f.txt"] == "v1" and cmd r ["show", "HEAD", "f.txt"] == "v2") "history intact after gc";
     # a reachable object that is corrupt stops collection before anything goes
@@ -365,7 +367,7 @@ stageCollection base =
     v1 = sha256hex "blob\nv1";
     _ = writeNow "{objects}/{v1}" "blob\nV1";
     before2 = listDir objects;
-    _ = H.assertTrue (Str.contains "integrity failure" (cmdFail r ["gc"])) "gc reports the corrupt object";
+    _ = H.assertTrue (String.contains "integrity failure" (cmdFail r ["gc"])) "gc reports the corrupt object";
     _ = H.assertTrue (listDir objects == before2) "a corrupt store loses nothing";
     # and a corrupt blob prints nothing
     (code, sout, serr) = qrRaw r ["show", "first", "f.txt"] "" 120000;
@@ -410,7 +412,7 @@ runSuite _ =
   qr = H.defaultQr Unit;
   with qr as H.QrBin in
     handle H.Process.run spec -> H.liveProcess spec in {
-      case with managed (H.tempDir "qrepo-sync-test") as H.Repo in {
+      case with managed (H.managedTempDir "qrepo-sync-test") as H.Repo in {
         runSuite Unit
       } of
         Ok _ -> Unit

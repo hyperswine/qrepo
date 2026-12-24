@@ -1,3 +1,5 @@
+profile sol, effects.
+
 # tests/soak.sol -- Multi-cycle CLI soak experiment with full SHA-256 object
 # graph and working-tree audit. Ported from the former soak.py.
 #
@@ -14,7 +16,7 @@ pad2 n = if n < 10 then "0{n}" else str n.
 
 # ---- CLI argument parsing ----------------------------------------------------
 
-Config = { dir : String, seconds : Int, port : Int, stopServer : Bool }.
+Config = Record { dir : String, seconds : Int, port : Int, stopServer : Bool }.
 
 parseArgsLoop : (xs : List String | measure xs) -> Config -> Config | pure.
 parseArgsLoop xs cfg =
@@ -95,9 +97,9 @@ round2 x =
 
 # ---- State & trace tracking --------------------------------------------------
 
-Counts = { stalePushRefusals : Int, mergeConflicts : Int, dirtyPullRefusals : Int, cycles : Int }.
-TimingEntry = { cmd : String, us : Int }.
-SoakState = {
+Counts = Record { stalePushRefusals : Int, mergeConflicts : Int, dirtyPullRefusals : Int, cycles : Int }.
+TimingEntry = Record { cmd : String, us : Int }.
+SoakState = Record {
   startedUs : Int,
   counts : Counts,
   events : List String,
@@ -171,7 +173,7 @@ callQrOut st repoName repoPath argv =
 
 # ---- state.json helpers ------------------------------------------------------
 
-StateDoc = { alice : Int, bob : Int, shared : Int }.
+StateDoc = Record { alice : Int, bob : Int, shared : Int }.
 
 readState : String -> StateDoc.
 readState repo =
@@ -210,7 +212,7 @@ startDetachedServer root serverDir port =
   argv = ["perl", "-MPOSIX", "-e", daemonize, logFile] + srvArgs;
   case perform H.Process.run (ProcessSpec argv "" [] "" 0) of
     Ok (ProcessResult 0 out _) ->
-      pid = parseInt (Str.trim out);
+      pid = parseInt (String.trim out);
       _ = writeNow "{root}/server.pid" "{pid}\n";
       waitCmd = "i=0; while [ $i -lt 100 ]; do nc -z 127.0.0.1 {port} >/dev/null 2>&1 && exit 0; kill -0 {pid} >/dev/null 2>&1 || exit 2; sleep 0.05; i=$((i+1)); done; exit 1";
       (case perform H.Process.run (ProcessSpec ["/bin/sh", "-c", waitCmd] "" [] "" 0) of
@@ -245,11 +247,11 @@ verifyObj repo oid kind =
 
 checkSafePath : String -> Unit | pure.
 checkSafePath name =
-  _ = H.assertTrue (not (Str.startsWith "/" name)) "absolute path in tree: {name}";
-  segs = Str.split 47 name;
+  _ = H.assertTrue (not (String.startsWith "/" name)) "absolute path in tree: {name}";
+  segs = String.split 47 name;
   H.assertTrue (not (List.any (fn s -> s == "..") segs)) "parent traversal in tree: {name}".
 
-AuditAcc = { commits : List String, seen : List String }.
+AuditAcc = Record { commits : List String, seen : List String }.
 
 walkCommits : (fuel : Int | fuel >= 0 and measure fuel) -> String -> List String -> AuditAcc -> AuditAcc.
 walkCommits fuel repo todo acc =
@@ -281,14 +283,14 @@ listWorkFiles repo =
   cmd = "cd '{repo}' && find . -type f ! -path './.qrepo/*' | sed 's|^\\./||' | LC_ALL=C sort";
   case perform H.Process.run (ProcessSpec ["/bin/sh", "-c", cmd] "" [] "" 0) of
     Ok (ProcessResult 0 out _) ->
-      raw = Str.split 10 out;
+      raw = String.split 10 out;
       List.filter (fn s -> s != "") raw
   | Ok (ProcessResult code out err) -> error "find files in {repo} exited {code}: {out}{err}"
   | Err msg -> error "find files in {repo}: {msg}".
 
 auditRepo : String -> Bool -> (List String, List String) | effect H.Process, IO.
 auditRepo repo checkWorkTree =
-  tip = Str.trim (H.head repo);
+  tip = String.trim (H.head repo);
   acc = walkCommits 2000 repo [tip] { commits = [], seen = [] };
   _ = if checkWorkTree then (
     commitBytes = verifyObj repo tip "commit";
@@ -350,7 +352,7 @@ runCycle root server alice bob loopStartUs totalSeconds totalCycles st i =
 
   beforeSrv = H.head server;
   (staleOut, st4) = callQr st3 "bob" bob ["push"] False;
-  _ = H.assertTrue (Str.contains "stale" staleOut and H.head server == beforeSrv) "stale push refusal in cycle {i}";
+  _ = H.assertTrue (String.contains "stale" staleOut and H.head server == beforeSrv) "stale push refusal in cycle {i}";
   c4 = st4.counts;
   st5 = withCounts st4 {
     stalePushRefusals = c4.stalePushRefusals + 1,
@@ -363,7 +365,7 @@ runCycle root server alice bob loopStartUs totalSeconds totalCycles st i =
     beforeBob = H.head bob;
     savedState = readNow "{bob}/state.json";
     (pullErr, stA) = callQr st5 "bob" bob ["pull"] False;
-    _ = H.assertTrue (Str.contains "merge conflict" pullErr and H.head bob == beforeBob and readNow "{bob}/state.json" == savedState) "merge conflict refusal in cycle {i}";
+    _ = H.assertTrue (String.contains "merge conflict" pullErr and H.head bob == beforeBob and readNow "{bob}/state.json" == savedState) "merge conflict refusal in cycle {i}";
     cA = stA.counts;
     stB = withCounts stA {
       stalePushRefusals = cA.stalePushRefusals,
@@ -397,7 +399,7 @@ runCycle root server alice bob loopStartUs totalSeconds totalCycles st i =
     _ = writeNow uncommitted "keep this edit";
     beforeAlice = H.head alice;
     (dirtyOut, stD) = callQr st8 "alice" alice ["pull"] False;
-    _ = H.assertTrue (Str.contains "dirty" dirtyOut and H.head alice == beforeAlice and readNow uncommitted == "keep this edit") "dirty pull refusal in cycle {i}";
+    _ = H.assertTrue (String.contains "dirty" dirtyOut and H.head alice == beforeAlice and readNow uncommitted == "keep this edit") "dirty pull refusal in cycle {i}";
     _ = H.rmFile uncommitted;
     cD = stD.counts;
     withCounts stD {
@@ -409,9 +411,9 @@ runCycle root server alice bob loopStartUs totalSeconds totalCycles st i =
   ) else st8;
 
   (stAOut, st10) = callQr st9 "alice" alice ["status"] True;
-  _ = H.assertTrue (Str.contains "clean" stAOut) "alice clean after cycle {i}";
+  _ = H.assertTrue (String.contains "clean" stAOut) "alice clean after cycle {i}";
   (stBOut, st11) = callQr st10 "bob" bob ["status"] True;
-  _ = H.assertTrue (Str.contains "clean" stBOut) "bob clean after cycle {i}";
+  _ = H.assertTrue (String.contains "clean" stBOut) "bob clean after cycle {i}";
 
   c11 = st11.counts;
   st12 = withCounts st11 {
@@ -425,7 +427,7 @@ runCycle root server alice bob loopStartUs totalSeconds totalCycles st i =
   cycleLine = J.render (J.JObj [
     ("cycle", J.JNum i),
     ("elapsed_s", J.JReal (str elapsedS)),
-    ("head", J.JStr (Str.trim (H.head server))),
+    ("head", J.JStr (String.trim (H.head server))),
     ("state", stateToJson sa),
     ("counts", countsToJson st12.counts)
   ]);
@@ -480,7 +482,7 @@ runExperiment cfg =
     ("server_pid", J.JNum pid),
     ("counts", countsToJson stFinal.counts),
     ("commands", J.JNum (List.len stFinal.events)),
-    ("head", J.JStr (Str.trim (H.head server))),
+    ("head", J.JStr (String.trim (H.head server))),
     ("state", stateToJson (readState alice)),
     ("reachable_commits", J.JNum (List.len srvCommits)),
     ("reachable_objects", J.JNum (List.len srvSeen)),

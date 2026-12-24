@@ -33,6 +33,35 @@ struct EditorSmoke {
         let path = args[3] == "plain-text" ? "notes.txt" : "notes.md"
         let workspace = Event(event: "workspace", root: root)
         let open = Event(event: "open", argument: path)
+        if args[3] == "columns" {
+            let left = "First.md"
+            let right = "Second.txt"
+            let frames = try run(qr: qr, events: [
+                workspace, Event(event: "create", path: left),
+                Event(event: "edit", pane: "left", path: left, revision: 1, text: "# First"),
+                Event(event: "split"), Event(event: "create", path: right),
+                Event(event: "edit", pane: "right", path: right, revision: 2, text: "Second"),
+                Event(event: "split"), Event(event: "workspace", root: root),
+                Event(event: "save"), Event(event: "focus", pane: "left"),
+                Event(event: "save"), Event(event: "open", path: right), Event(event: "split"),
+                Event(event: "create", path: left), Event(event: "create", path: "../outside.md"),
+                Event(event: "create", path: "bad.bin")
+            ])
+            precondition(frames[2].path == left && frames[4].right && frames[4].peerDirty)
+            precondition(frames[6].dirty && frames[6].peerDirty && frames[6].peerPath == left)
+            precondition(frames[8].path == right && frames[8].peerDirty)
+            precondition(!frames[9].dirty && frames[9].peerDirty)
+            precondition(!frames[10].right && frames[10].dirty && frames[10].peerRevision == 2)
+            precondition(frames[12].right && frames[12].path == right)
+            precondition(frames[13...].allSatisfy { $0.peer == nil && $0.path == right })
+            let first = try String(contentsOfFile: root + "/" + left, encoding: .utf8)
+            let second = try String(contentsOfFile: root + "/" + right, encoding: .utf8)
+            precondition(first == "# First" && second == "Second")
+            precondition(!FileManager.default.fileExists(atPath: root + "/../outside.md"))
+            precondition(!FileManager.default.fileExists(atPath: root + "/bad.bin"))
+            print("Exclusive notes, independent drafts and split safeguards: PASS")
+            return
+        }
         if args[3] == "restart" {
             guard qrepo_editor_restartable() != 0 else {
                 print("Linked editor restart: SKIP (compiler pin predates restart support)")
@@ -124,12 +153,12 @@ struct EditorSmoke {
             precondition(selectedFiles?.selectableItem("key:notes.md", enabled: { $0.enabled }) == nil)
             precondition(files?.selectableItem("key:notes.md", enabled: { _ in false }) == nil)
             let toolbar = frames[2].tree.toolbarActions.map { $0.node.action }
-            precondition(toolbar == ["chooseWorkspace", "chooseFile", "chooseRemote", "refresh", "save", "checkpoint", "sync", "toggleAutoSync"])
+            precondition(toolbar == ["newNote", "split", "chooseWorkspace", "chooseFile", "chooseRemote", "refresh", "save", "checkpoint", "sync", "toggleAutoSync"])
             precondition(role("workspace-sidebar", in: frames[2].tree)?.nodes.map(\.placeholder) == ["Files", "Checkpoints"])
             precondition(role("document-modes", in: frames[2].tree)?.nodes.count == 2)
-            precondition(frames[2].tree.toolbarActions.map { $0.node.enabled } == [true, true, true, true, false, true, true, true])
-            precondition(frames[3].tree.toolbarActions.map { $0.node.enabled } == [false, false, false, true, true, false, false, true])
-            precondition(frames[4].tree.toolbarActions.map { $0.node.enabled } == [true, true, true, true, false, true, true, true])
+            precondition(frames[2].tree.toolbarActions.map { $0.node.enabled } == [true, true, true, true, true, true, false, true, true, true])
+            precondition(frames[3].tree.toolbarActions.map { $0.node.enabled } == [false, true, false, false, false, true, true, false, false, true])
+            precondition(frames[4].tree.toolbarActions.map { $0.node.enabled } == [true, true, true, true, true, true, false, true, true, true])
             precondition(frames[3].dirty && frames[3].revision == 1)
             precondition(editor(frames[3].tree)?.value == saved)
             precondition(!frames[4].dirty && contents == saved)

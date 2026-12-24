@@ -15,7 +15,7 @@ dependencies listed in the FP-RISC build guide.
 
 ```sh
 sudo apt-get install gcc libssl-dev curl
-fprmeta install 0.18.0                       # the FP-RISC release fpr.toml pins
+fprmeta install 0.24.0                       # the FP-RISC release fpr.toml pins
 fpr sol build.sol                            # builds ./qr
 mkdir -p /tmp/ws && echo hi > /tmp/ws/notes.txt
 ./qr --root /tmp/ws init
@@ -26,8 +26,8 @@ fpr sol test.sol                             # full suite (about 2 minutes)
 
 ## Build and use
 
-QRepo builds with the FP-RISC 0.18.0 release that [`fpr.toml`](fpr.toml) pins
-(install it with `fprmeta install 0.18.0`, or put the release's `bin` on
+QRepo builds with the FP-RISC 0.24.0 release that [`fpr.toml`](fpr.toml) pins
+(install it with `fprmeta install 0.24.0`, or put the release's `bin` on
 `PATH`). Every build and test script is a Sol script run from the repository
 root with `fpr sol`. [`fprisc.rev`](fprisc.rev) names the same commit;
 `fpr sol fetch-fprisc.sol` builds it from source under `deps/fprisc`, which
@@ -86,8 +86,9 @@ never followed. Two kinds of name are reserved in every path component and
 refused in any tree, local or remote: `.qrepo` under any casing, and
 `.qr-tmp-*`, which publication gives its temporary files.
 
-## macOS Markdown editor
+## macOS Markdown and plain text editor
 
+Create notes, reopen recent workspaces and edit two files side by side.
 Build the native SwiftUI prototype with `fpr sol editor/build.sol`. See the
 [editor guide](editor/README.md) for opening a workspace, saving Markdown, and
 creating checkpoints.

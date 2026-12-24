@@ -1,3 +1,5 @@
+profile sol, effects.
+
 # tests/bench.sol -- Measure warm native `qr` commands on fresh disposable
 # repositories. Ported from the former bench.py.
 #
@@ -11,14 +13,14 @@ upto n = if n <= 0 then [] else List.range 0 (n - 1).
 
 pad5 n =
   s = str n;
-  k = Str.len s;
-  if k >= 5 then s else Str.slice "00000" 0 (5 - k) + s.
+  k = String.len s;
+  if k >= 5 then s else String.slice "00000" 0 (5 - k) + s.
 
 # Build a 4096-byte payload matching `tests/bench.py`: (f"file {i}\n" * 600)[:4096].
 # Doubling 10 times produces >= 1024 * 7 = 7168 bytes, always covering 4096.
 payloadFor i =
-  grown = List.fold (fn acc _ -> if Str.len acc >= 4096 then acc else acc + acc) "file {i}\n" (upto 10);
-  Str.slice grown 0 4096.
+  grown = List.fold (fn acc _ -> if String.len acc >= 4096 then acc else acc + acc) "file {i}\n" (upto 10);
+  String.slice grown 0 4096.
 
 insertSorted : Int -> (xs : List Int | measure xs) -> List Int.
 insertSorted x xs = case xs of
@@ -45,7 +47,7 @@ populateFiles count =
   List.each (fn i -> writeNow "{root}/{pad5 i}.txt" (payloadFor i)) (upto count).
 
 benchOne count =
-  case with managed (H.tempDir "qrepo-native-bench") as H.Repo in {
+  case with managed (H.managedTempDir "qrepo-native-bench") as H.Repo in {
     stage "Benchmark" {
       initUs = runInRepo ["init"];
       _ = populateFiles count;

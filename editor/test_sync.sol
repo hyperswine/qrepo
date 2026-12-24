@@ -1,3 +1,5 @@
+profile sol, effects.
+
 # editor/test_sync.sol -- Smoke-test the linked QRepo editor against a
 # disposable loopback QRepo server (ported from the former test_sync.py).
 #
@@ -38,7 +40,7 @@ fileExists path =
   | _ -> False.
 
 trimmedHead workspace =
-  if fileExists "{workspace}/.qrepo/HEAD" then Str.trim (H.head workspace) else "".
+  if fileExists "{workspace}/.qrepo/HEAD" then String.trim (H.head workspace) else "".
 
 jsonGet k j = case J.get k j of Ok v -> v | Err _ -> J.JNull.
 jsonStr k j = case jsonGet k j of J.JStr s -> s | _ -> "".
@@ -110,15 +112,15 @@ stageSyncPush server client seed =
     _ = writeNow externalPath "Before review\n";
     plan = parseJson "sync-plan" (H.qrOk client ["sync-plan", "--json"]);
     _ = H.assertTrue (jsonBool "remoteKnown" plan) "sync-plan remoteKnown";
-    _ = H.assertTrue (jsonStr "remoteHead" plan == Str.trim seed) "sync-plan remoteHead";
+    _ = H.assertTrue (jsonStr "remoteHead" plan == String.trim seed) "sync-plan remoteHead";
     outgoingIds = List.map (fn c -> jsonStr "id" c) (jsonArr "outgoing" plan);
-    _ = H.assertTrue (outgoingIds == [Str.trim localTip]) "sync-plan outgoing";
+    _ = H.assertTrue (outgoingIds == [String.trim localTip]) "sync-plan outgoing";
     changes = jsonArr "changes" (jsonGet "status" plan);
     _ = H.assertTrue (List.len changes >= 1 and jsonStr "path" (changes ! 0) == "external.md") "sync-plan changes";
 
     _ = writeNow externalPath "After review!\n";
     staleReview = H.qrFail client ["sync", "--json", "--require-remote", "--expect-plan", jsonStr "token" plan];
-    _ = H.assertTrue (Str.contains "workspace changed since the sync preview" staleReview) "stale plan refusal";
+    _ = H.assertTrue (String.contains "workspace changed since the sync preview" staleReview) "stale plan refusal";
     _ = H.assertTrue (H.head client == localTip and H.head server == seed) "stale plan mutated HEAD";
 
     _ = editor client "sync-push";
@@ -165,8 +167,8 @@ stageConflicts server client peer automatic seed =
     _ = H.assertTrue (H.head client == previous and fileExists "{client}/.qrepo/conflicts.json") "auto-conflict paused";
 
     incoming = H.head peer;
-    refused = H.qrFail client ["resolve", "notes.md", "theirs", "--expect", Str.trim previous, Str.trim seed];
-    _ = H.assertTrue (Str.contains "merge conflict changed" refused) "stale resolve refused";
+    refused = H.qrFail client ["resolve", "notes.md", "theirs", "--expect", String.trim previous, String.trim seed];
+    _ = H.assertTrue (String.contains "merge conflict changed" refused) "stale resolve refused";
     _ = H.assertTrue (H.head client == previous) "stale resolve HEAD unchanged";
     _ = H.assertTrue (readNow "{client}/notes.md" == "# Local divergent edit\n") "stale resolve file unchanged";
 
@@ -176,7 +178,7 @@ stageConflicts server client peer automatic seed =
     histDoc = parseJson "history" (H.qrOk client ["history", "--page", "", ""]);
     entries = jsonArr "entries" histDoc;
     mergeParents = List.map (fn p -> case p of J.JStr s -> s | _ -> "") (jsonArr "parents" (entries ! 0));
-    _ = H.assertTrue (mergeParents == [Str.trim previous, Str.trim incoming]) "merge parents";
+    _ = H.assertTrue (mergeParents == [String.trim previous, String.trim incoming]) "merge parents";
 
     _ = editor peer "sync-converge";
     _ = H.assertTrue (H.head client == H.head server and H.head server == H.head peer) "converged HEADs";
@@ -187,8 +189,8 @@ stageConflicts server client peer automatic seed =
     _ = H.assertTrue (H.head automatic == H.head server) "auto-push HEAD";
     _ = H.assertTrue (H.qrOk server ["show", "HEAD", "notes.md"] == readNow "{automatic}/notes.md") "auto-push notes.md";
 
-    stale = H.qrFail client ["commit-merge", "stale retry", "--expect", Str.trim previous, Str.trim incoming];
-    H.assertTrue (Str.contains "recorded merge conflict is gone" stale) "stale commit-merge refused"
+    stale = H.qrFail client ["commit-merge", "stale retry", "--expect", String.trim previous, String.trim incoming];
+    H.assertTrue (String.contains "recorded merge conflict is gone" stale) "stale commit-merge refused"
   }.
 
 runSuite scratch =

@@ -22,16 +22,16 @@ Qfs.sha256 : String -> String .
 Qfs.kind : String -> Result Int String .
 Qfs.remove : String -> Result Unit String .
 
-Entry = { id : String, message : String }.
-Page = { history : List Entry, next : String }.
-Listing = { files : List String, page : Page, problem : String }.
-Recovery = { raw : String, text : String, base : String }.
-ConflictFile = { path : String, kind : String, why : String }.
-Conflicts = { local : String, remote : String, files : List ConflictFile, resolved : List String,
+Entry = Record { id : String, message : String }.
+Page = Record { history : List Entry, next : String }.
+Listing = Record { files : List String, page : Page, problem : String }.
+Recovery = Record { raw : String, text : String, base : String }.
+ConflictFile = Record { path : String, kind : String, why : String }.
+Conflicts = Record { local : String, remote : String, files : List ConflictFile, resolved : List String,
               selected : String, localText : String, remoteText : String, reviewing : Bool, problem : String }.
-SyncReview = { token : String, remoteKnown : Bool, remoteHead : String, state : String,
+SyncReview = Record { token : String, remoteKnown : Bool, remoteHead : String, state : String,
                conflicts : Bool, changes : List J.Json, outgoing : List Entry }.
-Model = { root : String, remote : String, remoteRevision : String, path : String, draft : String, saved : String,
+Model = Record { root : String, remote : String, remoteRevision : String, path : String, draft : String, saved : String,
           revision : Int, status : String, listing : Listing, autoSync : Bool,
           documentMode : String, historical : String, historicalText : String, previewError : String,
           search : String, onlyFile : Bool, diffMode : Bool, confirmRestore : Bool,
@@ -82,7 +82,7 @@ update (Workspace root) m = if dirty m then (m, Idle) else (m, VerifyWorkspace r
 update (Open path) m = if dirty m or not (workspaceOpen m) then (m, Idle) else (m, ReadMarkdown path).
 update (Edit path revision text) m =
   if m.recoveryOffered or path == "" or path != m.path or revision <= m.revision then (m, Idle)
-  else if strlen text > limit or not (Qfs.isUtf8 text) then
+  else if String.len text > limit or not (Qfs.isUtf8 text) then
     ({ m | revision = revision, status = "Edit refused. Use UTF-8 text up to 256 KiB." }, Idle)
   else
     conflicts = { m.conflicts | resolved = L.filter (fn p -> p != path) m.conflicts.resolved };
@@ -197,7 +197,7 @@ smallText path = case Qfs.size path of
   | Ok n -> if n > limit then Err "Text files are limited to 256 KiB."
             else case Qfs.read path of
                 Err why -> Err why
-              | Ok s -> if strlen s <= limit and Qfs.isUtf8 s then Ok s else Err "Expected UTF-8 text up to 256 KiB.".
+              | Ok s -> if String.len s <= limit and Qfs.isUtf8 s then Ok s else Err "Expected UTF-8 text up to 256 KiB.".
 
 isMarkdown path =
   suffix = S.toLower path;
@@ -266,7 +266,7 @@ readRecovery path = case readStored path of
   | Ok raw -> case J.parse raw of
       Ok doc -> (case (J.get "path" doc, J.get "base" doc, J.get "draft" doc) of
           (Ok (J.JStr storedPath), Ok (J.JStr base), Ok (J.JStr draft)) ->
-            if storedPath == path and strlen draft <= limit and Qfs.isUtf8 draft
+            if storedPath == path and String.len draft <= limit and Qfs.isUtf8 draft
               then Ok { raw = raw, base = base, text = draft } else Err "Invalid recovery draft."
         | _ -> Err "Invalid recovery draft.")
     | Err why -> Err why.
@@ -421,7 +421,7 @@ remoteOrigin raw =
   prefix = "http://127.0.0.1:";
   if not (S.startsWith prefix value) then Err "Enter a local server URL such as http://127.0.0.1:2005."
   else
-    suffix = S.dropLeft (strlen prefix) value;
+    suffix = S.dropLeft (String.len prefix) value;
     case S.toInt suffix of
         Ok port -> if port > 0 and port <= 65535 and suffix == str port then Ok (prefix + suffix)
                    else Err "Enter a port from 1 to 65535."
@@ -460,7 +460,7 @@ remoteFile server rev path =
   case remoteRequest server "file" [("revision", J.JStr rev), ("path", J.JStr path)] of
       Err why -> Err why
     | Ok value -> case field "text" value of
-        J.JStr body -> if strlen body <= limit and Qfs.isUtf8 body then Ok body else Err "Expected UTF-8 text up to 256 KiB."
+        J.JStr body -> if String.len body <= limit and Qfs.isUtf8 body then Ok body else Err "Expected UTF-8 text up to 256 KiB."
       | _ -> Err "Expected UTF-8 text.".
 
 connectRemote raw m = case remoteOrigin raw of
@@ -587,7 +587,7 @@ sidebar m =
 historyPane m =
   page = m.listing.page;
   rows = L.map (fn entry -> item "preview" entry.id (not m.conflicts.reviewing and m.historical == entry.id)
-           (m.path != "") "{entry.message} · {substr entry.id 0 8}") page.history;
+           (m.path != "") "{entry.message} · {String.sub entry.id 0 8}") page.history;
   sidebarSection "Checkpoints"
     (L.concat [ (if L.isEmpty rows then [UI.text UI.txt "No checkpoints on this page."] else rows)
       , (if m.root != "" then
@@ -617,7 +617,7 @@ lineDiff old new =
   b = T.linesOf new;
   if old == new then "No line changes."
   else if L.length a + L.length b > 1600 then "This comparison exceeds the 1,600-line diff limit."
-  else strJoin "\n" (L.map (fn line -> if S.endsWith "\n" line then substr line 0 (strlen line - 1)
+  else strJoin "\n" (L.map (fn line -> if S.endsWith "\n" line then String.sub line 0 (String.len line - 1)
       else line + "  ⟨no final newline⟩") (diffRows a b 0 0 (T.matches a b))).
 
 restoreControls m =
@@ -655,7 +655,7 @@ conflictDocument m =
     ].
 
 preview m = UI.vstackWith { UI.stack | gap = 1 } [role "preview"]
-  (L.concat [[heading "Checkpoint {substr m.historical 0 8}"]
+  (L.concat [[heading "Checkpoint {String.sub m.historical 0 8}"]
    , (if m.historical != "" and m.previewError == "" and not m.confirmRestore
       then [action "toggleDiff" True (if m.diffMode then (if isMarkdown m.path then "Show Markdown" else "Show Text") else "Compare With Draft")] else [])
    , restoreControls m
@@ -702,7 +702,7 @@ remoteReviewStatus review =
   if review.state == "local-only" then "No remote configured for this workspace."
   else if not review.remoteKnown then "Remote history is unknown. Sync will check it first."
   else if review.remoteHead == "" then "The remote was empty when last checked."
-  else "Last observed remote checkpoint {substr review.remoteHead 0 8} · {review.state}".
+  else "Last observed remote checkpoint {String.sub review.remoteHead 0 8} · {review.state}".
 
 syncReviewPane m review =
   UI.vstackWith { UI.stack | gap = 2 } [role "document"]
@@ -716,7 +716,7 @@ syncReviewPane m review =
          else L.map (fn j -> UI.text UI.txt (changeLabel j)) review.changes),
         [heading "Outgoing Checkpoints"],
         (if L.isEmpty review.outgoing then [UI.text UI.txt "No outgoing checkpoints."]
-         else L.map (fn c -> UI.text UI.txt "{substr c.id 0 8} · {c.message}") review.outgoing)
+         else L.map (fn c -> UI.text UI.txt "{String.sub c.id 0 8} · {c.message}") review.outgoing)
       ])
     , UI.hstackWith { UI.stack | gap = 1 } [role "row"]
         [action "confirmSync" (canSwitch m and review.state != "local-only") "Confirm Sync",
@@ -727,16 +727,20 @@ mainDocument m = case m.review of
     O.Some review -> syncReviewPane m review
   | O.None -> if m.conflicts.reviewing then conflictDocument m else document m.
 
-view m = UI.pageWith UI.day UI.stack
+canCompose m = m.root != "" and not (hasConflicts m) and (case m.review of O.None -> True | _ -> False).
+
+view m split = UI.pageWith UI.day UI.stack
   [role "workspace-window", attr "native-title" "QRepo Editor"]
   [ UI.hstackWith UI.stack [role "toolbar"]
-      [ action "chooseWorkspace" (not (dirty m)) "Open Workspace…"
+      [ action "newNote" (canCompose m and canSwitch m) "New Note…"
+      , action "split" (split or canCompose m) (if split then "Close Other Column" else "Split Editor")
+      , action "chooseWorkspace" (not split and canSwitch m) "Open Workspace…"
       , action "chooseFile" (m.root != "" and not (dirty m)) "Open File…"
-      , action "chooseRemote" (canSwitch m) "Connect to Server…"
+      , action "chooseRemote" (not split and canSwitch m) "Connect to Server…"
       , action "refresh" (workspaceOpen m) "Refresh"
       , action "save" (dirty m) (if m.remote == "" then "Save" else "Publish")
-      , action "checkpoint" (m.root != "" and m.path != "" and not (dirty m) and not (hasConflicts m)) "Checkpoint Workspace"
-      , action "sync" (m.root != "" and not (dirty m) and not m.recoveryOffered) "Sync"
+      , action "checkpoint" (not split and m.root != "" and m.path != "" and not (dirty m) and not (hasConflicts m)) "Checkpoint Workspace"
+      , action "sync" (not split and m.root != "" and not (dirty m) and not m.recoveryOffered) "Sync"
       , UI.button UI.btn [attr "native-action" "toggleAutoSync",
           attr "native-enabled" (if m.root != "" then "true" else "false"),
           attr "native-selected" (if m.autoSync then "true" else "false")] "Auto Sync"
@@ -795,35 +799,99 @@ event j = case text "event" j of
 Host.next : Unit -> Result String String .
 Host.emit : String -> Unit .
 
-render m native =
-  tree = view m;
+Session = Record { current : Model, peer : Model, split : Bool, right : Bool }.
+
+render state native =
+  m = state.current;
+  tree = view m state.split;
   title = case tree of G.El _ attrs _ -> Native.get "native-title" attrs | _ -> "";
   Host.emit (J.render (J.JObj
     [("title", J.JStr title), ("root", J.JStr m.root), ("remote", J.JStr m.remote), ("path", J.JStr m.path),
      ("revision", J.JNum m.revision), ("dirty", J.JBool (dirty m)),
-     ("autoSync", J.JBool m.autoSync), ("autoSyncReady", J.JBool (autoSyncReady m)),
+     ("autoSync", J.JBool m.autoSync), ("autoSyncReady", J.JBool (not state.split and autoSyncReady m)),
+     ("right", J.JBool state.right), ("peerPath", J.JStr state.peer.path),
+     ("peerDirty", J.JBool (dirty state.peer)), ("peerRevision", J.JNum state.peer.revision),
+     ("peer", if state.split then Native.project (mainDocument state.peer) else J.JNull),
      ("effect", J.JStr native), ("tree", Native.project tree)])).
 
-step qr m = case Host.next Unit of
-    Err _ -> (False, m)
+# Keep the file list and search shared, but history, drafts and modes per column.
+focus state =
+  m = state.current;
+  listing = { state.peer.listing | files = m.listing.files };
+  peer = { state.peer | listing = listing, search = m.search, autoSync = m.autoSync };
+  { state | current = peer, peer = m, right = not state.right }.
+
+toggleSplit state =
+  m = state.current;
+  if state.split then
+    if canSwitch state.peer then
+      ({ state | split = False, right = False, peer = init Unit }, "")
+    else ({ state | current = note m "Save or resolve the other column’s draft before closing it." }, "")
+  else if not (canCompose m) then (state, "")
+  else
+    blank = { init Unit | root = m.root, listing = (if m.onlyFile then { m.listing | page = emptyPage } else m.listing),
+              search = m.search, autoSync = m.autoSync, status = "Select another file or create a note." };
+    ({ state | current = blank, peer = m, split = True, right = True }, "").
+
+createNote qr path m =
+  suffix = S.toLower path;
+  if not (canCompose m and canSwitch m) then (note m "Open a local workspace and save your draft first.", "")
+  else if not (validPath path) or S.contains "/" path or S.startsWith "." path or
+          S.contains (String.fromCode 0) path or not (S.endsWith ".md" suffix or S.endsWith ".txt" suffix)
+    then (note m "Enter a filename ending in .md or .txt.", "")
+  else case inRepo m.root (fn u -> Qfs.write path "" 1) of
+      Err why -> (note m "Could not create {path}: {why}", "")
+    | Ok _ ->
+        listing = loadListing qr m.root "" emptyListing;
+        perform qr (ReadMarkdown path) { m | listing = listing, onlyFile = False }.
+
+dispatch qr j m =
+  msg = event j;
+  current = case msg of
+      ConfirmSync -> m
+    | ToggleAutoSync -> m
+    | AutoSync -> m
+    | _ -> { m | review = O.None };
+  (next, cmd) = update msg current;
+  (final, native) = perform qr cmd next;
+  (final, case msg of
+      Sync -> "syncFinished"
+    | ConfirmSync -> "syncFinished"
+    | AutoSync -> "syncFinished"
+    | PickResolution _ -> "mergeActionFinished"
+    | CommitMerge -> "mergeActionFinished"
+    | _ -> native).
+
+route qr j state =
+  name = text "event" j;
+  pane = text "pane" j;
+  selected = if state.split and pane == (if state.right then "left" else "right") then focus state else state;
+  m = selected.current;
+  if name == "split" then toggleSplit selected
+  else if name == "focus" then (selected, "")
+  else if state.split and name == "create" and selected.peer.path == text "path" j then
+    ({ selected | current = note m "That file is already open." }, "")
+  else if state.split and name == "open" and selected.peer.path != "" and
+          selected.peer.path == (case event j of Open path -> path | _ -> "") then (focus selected, "")
+  else if state.split and L.member name ["chooseRemote", "remote", "workspace", "chooseWorkspace",
+              "checkpoint", "sync", "confirmSync", "autoSync"] then
+    ({ selected | current = note m "Close the other column before changing or syncing workspaces." },
+      if L.member name ["sync", "confirmSync", "autoSync"] then "syncFinished" else "")
+  else
+    (final, native) = if name == "create" then createNote qr (text "path" j) m else dispatch qr j m;
+    ({ selected | current = final }, native).
+
+step qr state = case Host.next Unit of
+    Err _ -> (False, state)
   | Ok line ->
-      msg = case J.parse line of Ok j -> event j | Err _ -> Invalid "Invalid editor event.";
-      current = case msg of
-          ConfirmSync -> m
-        | ToggleAutoSync -> m
-        | AutoSync -> m
-        | _ -> { m | review = O.None };
-      (next, cmd) = update msg current;
-      (final, native) = perform qr cmd next;
-      _ = render final (case msg of
-          Sync -> "syncFinished"
-        | ConfirmSync -> "syncFinished"
-        | AutoSync -> "syncFinished"
-        | PickResolution _ -> "mergeActionFinished"
-        | CommitMerge -> "mergeActionFinished"
-        | _ -> native);
-      (True, final).
+      (next, native) = case J.parse line of Ok j -> route qr j state | Err _ -> (state, "");
+      _ = render next native;
+      (True, next).
 
 main = case Program.args Unit of
-    [qr] -> _ = render (init Unit) ""; _ = Sys.loop (init Unit) (step qr); 0
+    [qr] ->
+      state = { current = init Unit, peer = init Unit, split = False, right = False };
+      _ = render state "";
+      _ = Sys.loop state (step qr);
+      0
   | _ -> Program.fail 2 "usage: qrepo-editor-engine /absolute/path/to/qr".

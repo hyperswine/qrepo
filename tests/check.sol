@@ -1,3 +1,5 @@
+profile sol, effects.
+
 # tests/check.sol -- Disposable-repository integration tests; no changes to
 # real workspaces. Ported from the former check.py.
 #
@@ -127,14 +129,14 @@ stageSnapshots root =
   _ = H.assertTrue (commandRaw root ["show", "HEAD", "binary"] == binary) "show binary";
   _ = H.assertTrue (commandRaw root ["show", "HEAD", "a.txt"] == contents) "show a.txt";
   _ = H.assertTrue (jStrs (jGet "parents" (record root first)) == []) "first commit has no parents";
-  _ = H.assertTrue (Str.contains "clean" (cmdOk root ["status"])) "clean after first commit";
+  _ = H.assertTrue (String.contains "clean" (cmdOk root ["status"])) "clean after first commit";
   _ = cmdOk root ["tag", "v1"];
   _ = cmdFail root ["tag", "v1"];
   _ = writeNow "{root}/a.txt" "updated\n";
   _ = H.rmFile "{root}/same.txt";
   s = cmdOk root ["status"];
-  _ = H.assertTrue (Str.contains "M a.txt" s and Str.contains "D same.txt" s) "status lists changes: {s}";
-  _ = H.assertTrue (Str.contains "updated" (cmdOk root ["diff"])) "diff shows the edit";
+  _ = H.assertTrue (String.contains "M a.txt" s and String.contains "D same.txt" s) "status lists changes: {s}";
+  _ = H.assertTrue (String.contains "updated" (cmdOk root ["diff"])) "diff shows the edit";
   _ = cmdFail root ["restore", "v1", "a.txt"];
   _ = cmdOk root ["restore", "v1", "a.txt", "--force"];
   _ = H.assertTrue (readFileBytes "{root}/a.txt" == contents) "forced restore of a.txt";
@@ -143,7 +145,7 @@ stageSnapshots root =
   second = H.head root;
   _ = H.assertTrue (jStrs (jGet "parents" (record root second)) == [first]) "second commit's parent";
   hist = cmdOk root ["history"];
-  _ = H.assertTrue (Str.contains first hist and Str.contains second hist) "history lists both commits";
+  _ = H.assertTrue (String.contains first hist and String.contains second hist) "history lists both commits";
   _ = cmdFail root ["commit", "unchanged"];
   _ = H.assertTrue (H.head root == second) "refused commit leaves HEAD";
   _ = writeNow "{root}/binary" "changed";
@@ -156,7 +158,7 @@ stageSnapshots root =
   _ = H.assertTrue (not (jHas "ignored/data" (tree root (H.head root)))) "ignored file not in tree";
   # ignored directories must actually be pruned
   _ = shOk "ln -s \"$1\" \"$1/ignored/loop\"" [root];
-  _ = H.assertTrue (Str.contains "clean" (cmdOk root ["status"])) "pruned ignored loop";
+  _ = H.assertTrue (String.contains "clean" (cmdOk root ["status"])) "pruned ignored loop";
   print "Snapshots, binary/Unicode, deduplication, tags, history, restore and pruning: PASS".
 
 # ---- Stage 2: filesystem safety ----------------------------------------------
@@ -234,20 +236,20 @@ stageSafety root =
   # a link is never followed into what it names.
   _ = shOk "ln -s /tmp \"$1/escape\"" [root];
   s = cmdOk root ["status"];
-  _ = H.assertTrue (Str.contains "skipped (not versioned): escape" s and Str.contains "clean" s) "symlink skipped: {s}";
+  _ = H.assertTrue (String.contains "skipped (not versioned): escape" s and String.contains "clean" s) "symlink skipped: {s}";
   _ = H.rmFile "{root}/escape";
   _ = shOk "mkfifo \"$1/pipe\"" [root];
   s2 = cmdOk root ["status"];
-  _ = H.assertTrue (Str.contains "skipped (not versioned): pipe" s2 and Str.contains "clean" s2) "fifo skipped: {s2}";
+  _ = H.assertTrue (String.contains "skipped (not versioned): pipe" s2 and String.contains "clean" s2) "fifo skipped: {s2}";
   _ = H.rmFile "{root}/pipe";
   # Parent traversal/symlink refusal during a forced restore.
   _ = shOk "rm \"$1/sub/x.txt\" && rmdir \"$1/sub\"" [root];
-  _ = case with managed (H.tempDir "qrepo-outside") as Outside in { traversal root } of
+  _ = case with managed (H.managedTempDir "qrepo-outside") as Outside in { traversal root } of
     Ok _ -> Unit
   | Err why -> error "traversal: {why}";
   _ = cmdOk root ["restore", "v1", "sub/x.txt", "--force"];
   _ = H.assertTrue (readNow "{root}/sub/x.txt" == "nested\n") "restored sub/x.txt";
-  _ = case with managed (H.tempDir "qrepo-outside") as Outside in { hardlink root } of
+  _ = case with managed (H.managedTempDir "qrepo-outside") as Outside in { hardlink root } of
     Ok _ -> Unit
   | Err why -> error "hardlink: {why}";
   _ = concurrency root;
@@ -317,7 +319,7 @@ crashAt faultQr stage =
 
 stageCrash faultQr =
   _ = List.each (fn stage ->
-        (case with managed (H.tempDir "qrepo-crash-test") as H.Repo in { crashAt faultQr stage } of
+        (case with managed (H.managedTempDir "qrepo-crash-test") as H.Repo in { crashAt faultQr stage } of
             Ok _ -> Unit
           | Err why -> error "crash test {stage}: {why}")) ["before", "after"];
   print "Process death immediately before/after HEAD publication: PASS".
@@ -333,14 +335,14 @@ faultQrPath _ =
   qr = H.defaultQr Unit;
   with qr as H.QrBin in
     handle H.Process.run spec -> H.liveProcess spec in {
-      _ = case with managed (H.tempDir "qrepo-native-test") as H.Repo in {
+      _ = case with managed (H.managedTempDir "qrepo-native-test") as H.Repo in {
         root = get H.Repo;
         _ = stageSnapshots root;
         stageSafety root
       } of
         Ok _ -> Unit
       | Err why -> error "native test failed: {why}";
-      _ = case with managed (H.tempDir "qrepo-merge-test") as H.Repo in {
+      _ = case with managed (H.managedTempDir "qrepo-merge-test") as H.Repo in {
         stageMerge (get H.Repo)
       } of
         Ok _ -> Unit

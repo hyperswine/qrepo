@@ -25,11 +25,14 @@ extension Node {
     }
 }
 
-struct NativeWindowContent: View {
+struct NativeWindowContent<Content: View, Recents: View>: View {
     let node: Node
     let interactions: NativeInteractions
     let title: String
     let syncing: Bool
+    let split: Bool
+    @ViewBuilder let content: (Node) -> Content
+    @ViewBuilder let recents: () -> Recents
 
     var body: some View {
         NavigationSplitView {
@@ -40,7 +43,7 @@ struct NativeWindowContent: View {
         } detail: {
             VStack(spacing: 0) {
                 if let detail = node.nodes.first(where: { $0.role == "document" || $0.role == "empty" }) {
-                    NativeNode(node: detail, interactions: interactions)
+                    content(detail)
                 }
                 if let status = node.nodes.first(where: { $0.role == "status" }), !status.text.isEmpty {
                     Divider()
@@ -51,6 +54,7 @@ struct NativeWindowContent: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
+                        .background(.bar)
                 }
             }
             .navigationTitle(title)
@@ -59,7 +63,9 @@ struct NativeWindowContent: View {
                     if let open = toolbarAction("chooseWorkspace") {
                         command(open, icon: "folder")
                     }
+                    if let add = toolbarAction("newNote") { command(add, icon: "square.and.pencil") }
                     Menu {
+                        recents()
                         ForEach(node.toolbarActions.filter { ["chooseFile", "chooseRemote", "refresh"].contains($0.node.action) }) { item in
                             command(item.node, icon: workspaceSymbol(item.node.action))
                         }
@@ -73,6 +79,9 @@ struct NativeWindowContent: View {
                     .help("Workspace Actions")
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
+                    if let toggle = toolbarAction("split") {
+                        command(toggle, icon: split ? "rectangle" : "rectangle.split.2x1")
+                    }
                     if let save = toolbarAction("save") { command(save, icon: "square.and.arrow.down") }
                     if let checkpoint = toolbarAction("checkpoint") { command(checkpoint, icon: "clock.badge.checkmark") }
                     if let sync = toolbarAction("sync") { command(sync, icon: "arrow.triangle.2.circlepath") }
@@ -145,7 +154,7 @@ private struct WorkspaceSidebar: View {
                 Section(section.node.placeholder ?? "Workspace") {
                     ForEach(section.node.items) { item in
                         if item.node.role == "item" {
-                            Label(item.node.text, systemImage: symbol(item.node.action))
+                            Label(item.node.text, systemImage: symbol(item.node))
                                 .lineLimit(1)
                                 .help(item.node.text)
                                 .disabled(!interactions.enabled(item.node))
@@ -167,11 +176,11 @@ private struct WorkspaceSidebar: View {
         section.id + "/" + id
     }
 
-    private func symbol(_ action: String) -> String {
-        switch action {
+    private func symbol(_ item: Node) -> String {
+        switch item.action {
         case "preview": "clock"
         case "selectConflict": "exclamationmark.triangle"
-        default: "doc.text"
+        default: item.text.lowercased().hasSuffix(".txt") ? "doc.plaintext" : "doc.text"
         }
     }
 }
@@ -256,10 +265,23 @@ struct NativeNode: View {
             }
             .frame(minHeight: 320, maxHeight: .infinity)
         case ("search", _):
-            TextField(node.placeholder ?? "Filter", text: Binding(
-                get: { interactions.text(node) },
-                set: { interactions.write(node, $0) }
-            ))
+            HStack(spacing: 5) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField(node.placeholder ?? "Filter", text: Binding(
+                    get: { interactions.text(node) },
+                    set: { interactions.write(node, $0) }
+                ))
+                .textFieldStyle(.plain)
+                if !interactions.text(node).isEmpty {
+                    Button { interactions.write(node, "") } label: {
+                        Label("Clear Search", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
+                    }
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             .disabled(!interactions.enabled(node))
         case ("diff", _):
             ScrollView([.horizontal, .vertical]) {
@@ -294,7 +316,9 @@ struct NativeNode: View {
                 get: { interactions.text(node) },
                 set: { interactions.write(node, $0) }
             ))
-            .font(.system(.body, design: .monospaced))
+            .font(.system(size: 14, design: .monospaced))
+            .lineSpacing(4)
+            .padding(8)
             .disabled(!interactions.enabled(node))
             .frame(minWidth: 240, minHeight: 220)
             .accessibilityLabel(node.placeholder ?? "Text source")

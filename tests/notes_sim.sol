@@ -1,3 +1,5 @@
+profile sol, effects.
+
 # tests/notes_sim.sol -- Two-device note-taking and undo/merge simulation
 # Ported from the former notes_sim.py.
 #
@@ -15,7 +17,7 @@ revList xs = List.fold (fn acc x -> x :: acc) [] xs.
 
 # ---- CLI argument parsing ----------------------------------------------------
 
-Config = {
+Config = Record {
   workdir : String,
   remote : String,
   tokenfile : String,
@@ -85,13 +87,13 @@ splitLines : String -> List String | pure.
 splitLines text =
   if text == "" then []
   else
-    raw = Str.split 10 text;
+    raw = String.split 10 text;
     n = List.len raw;
     if n > 0 and (raw ! (n - 1)) == "" then List.take (n - 1) raw else raw.
 
 splitSpaces : String -> List String | pure.
 splitSpaces text =
-  List.filter (fn s -> s != "") (Str.split 32 (Str.trim text)).
+  List.filter (fn s -> s != "") (String.split 32 (String.trim text)).
 
 lastWord : String -> String | pure.
 lastWord text =
@@ -105,12 +107,12 @@ firstWord text =
 
 tailChars : Int -> String -> String | pure.
 tailChars n s =
-  k = Str.len s;
-  if k <= n then s else Str.slice s (k - n) n.
+  k = String.len s;
+  if k <= n then s else String.slice s (k - n) n.
 
 trimToJsonEnd : String -> String | pure.
 trimToJsonEnd s =
-  parts = Str.split 125 s;
+  parts = String.split 125 s;
   n = List.len parts;
   if n <= 1 then s else strJoin "\}" (List.take (n - 1) parts) + "\}".
 
@@ -152,12 +154,12 @@ round2 x =
 
 # ---- Simulation state --------------------------------------------------------
 
-Snapshot = { journal : Option String, todo : Option String }.
-Checkpoint = { cid : String, snap : Snapshot }.
-CountItem = { key : String, val : Int }.
-TimingItem = { cmd : String, us : Int }.
+Snapshot = Record { journal : Option String, todo : Option String }.
+Checkpoint = Record { cid : String, snap : Snapshot }.
+CountItem = Record { key : String, val : Int }.
+TimingItem = Record { cmd : String, us : Int }.
 
-SimState = {
+SimState = Record {
   rng : Int,
   startedUs : Int,
   work : String,
@@ -234,7 +236,7 @@ readSnap : String -> Snapshot | effect H.Process, IO.
 readSnap root = { journal = readOpt root "journal.txt", todo = readOpt root "todo.txt" }.
 
 headOf : String -> String.
-headOf root = Str.trim (H.head root).
+headOf root = String.trim (H.head root).
 
 # ---- Results & logging -------------------------------------------------------
 
@@ -328,7 +330,7 @@ doCommit st root msg =
   snap = readSnap root;
   st2 = addCheckpoint st1 cid snap True;
   (stOut, st3) = qrCall st2 root ["status"] True "";
-  _ = if not (Str.startsWith "clean" stOut) then failSim st3 "{devLabel st3 root}: not clean right after commit" else Unit;
+  _ = if not (String.startsWith "clean" stOut) then failSim st3 "{devLabel st3 root}: not clean right after commit" else Unit;
   (cid, bump st3 "commits").
 
 doPush : SimState -> String -> SimState | coeffect H.QrBin | effect H.Process, IO.
@@ -369,7 +371,7 @@ checkOneCheckpoint st cp =
     | Some wantText ->
         (rc, gotText) = qrRawOut cur cur.devA ["show", cp.cid, f];
         _ = if rc != 0 or gotText != wantText
-          then failSim cur "show {Str.slice cp.cid 0 12} {f} is not what was committed"
+          then failSim cur "show {String.slice cp.cid 0 12} {f} is not what was committed"
           else Unit;
         cur
   );
@@ -471,7 +473,7 @@ burst st root label =
     editFile (withRng cur r2) root f
   ) (withRng st r1) (upto n);
   (stOut, st2) = qrCall st1 root ["status"] True "";
-  st3 = if Str.startsWith "clean" stOut then editFile st2 root "journal.txt" else st2;
+  st3 = if String.startsWith "clean" stOut then editFile st2 root "journal.txt" else st2;
   (_, st4) = doCommit st3 root label;
   st4.
 
@@ -484,7 +486,7 @@ undoDeleteUncommitted st root =
   before = readSnap root;
   _ = H.rmFile "{root}/{f}";
   (stOut, st2) = qrCall st1 root ["status"] True "";
-  _ = if not (Str.contains "D {f}" stOut) then failSim st2 "a deleted file is not reported" else Unit;
+  _ = if not (String.contains "D {f}" stOut) then failSim st2 "a deleted file is not reported" else Unit;
   (_, st3) = qrCall st2 root ["restore", "HEAD", f] True "";
   _ = expectSnap st3 root before "undo an uncommitted delete";
   bump st3 "undo:uncommitted-delete".
@@ -551,7 +553,7 @@ discardPileOfEdits st root =
 
   _ = expectSnap st5 root before "discard a pile of edits";
   (stOut, st6) = qrCall st5 root ["status"] True "";
-  _ = if not (Str.startsWith "clean" stOut) then failSim st6 "not clean after discarding" else Unit;
+  _ = if not (String.startsWith "clean" stOut) then failSim st6 "not clean after discarding" else Unit;
   bump st6 "undo:discard-edits".
 
 rollBackSeveral : SimState -> String -> SimState | coeffect H.QrBin | effect H.Process, IO.
@@ -574,7 +576,7 @@ rollBackSeveral st root =
           st3 = withRng st2 r2;
           want = snapSet (readSnap root) f (snapField backSnap f);
           (_, st4) = qrCall st3 root ["restore", back, f, "--force"] True "";
-          _ = expectSnap st4 root want "roll {f} back to {Str.slice back 0 12}";
+          _ = expectSnap st4 root want "roll {f} back to {String.slice back 0 12}";
           st5 = case findCheckpoint st4.checkpoints (headOf root) of
               Some headSnap ->
                 if not (snapEq want headSnap) then
@@ -653,14 +655,14 @@ sameFileConflict st =
   (confOut, st7) = qrCall st6 st6.devB ["conflicts", "--json"] True "";
   remote = jStr "remote" (parseJson "conflicts" confOut);
   (_, theirs) = qrRawOut st7 st7.devB ["show", remote, f];
-  _ = writeNow "{st7.devB}/{f}" (Str.replace "{mineA}\n" "{mineA}\n{mineB}\n" theirs);
+  _ = writeNow "{st7.devB}/{f}" (String.replace "{mineA}\n" "{mineA}\n{mineB}\n" theirs);
   (cmOut, st8) = qrCall st7 st7.devB ["commit-merge", "B merges {f}"] True "";
   mergeCid = lastWord cmOut;
   st9 = addCheckpoint st8 mergeCid (readSnap st8.devB) True;
   st10 = doPush st9 st9.devB;
   (_, st11) = doPull st10 st10.devA;
   txtA = readNow "{st11.devA}/{f}";
-  _ = if not (Str.contains mineA txtA) or not (Str.contains mineB txtA)
+  _ = if not (String.contains mineA txtA) or not (String.contains mineB txtA)
     then failSim st11 "a hand merge lost one side"
     else Unit;
   _ = expectSnap st11 st11.devA (readSnap st11.devB) "after a hand merge";
@@ -729,7 +731,7 @@ otherFileOnB st =
   (_, st6) = doCommit st5 st5.devB "B todo";
   (_, st7) = qrCall st6 st6.devB ["push"] False "";
   (pullOut, st8) = doPull st7 st7.devB;
-  _ = if not (Str.contains "merged remote" pullOut) then failSim st8 "different-file edit did not merge: {pullOut}" else Unit;
+  _ = if not (String.contains "merged remote" pullOut) then failSim st8 "different-file edit did not merge: {pullOut}" else Unit;
   st9 = addCheckpoint st8 (headOf st8.devB) (readSnap st8.devB) True;
   st10 = doPush st9 st9.devB;
   st11 = converge st10;

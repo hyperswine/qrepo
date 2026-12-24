@@ -1,3 +1,5 @@
+profile sol, effects.
+
 # tests/workspace_api.sol -- Direct HTTP workspace tests with a disposable
 # server and replication peer. Ported from the former workspace_api.py.
 #
@@ -14,8 +16,8 @@ repeatChar : Int -> String -> String | pure.
 repeatChar n ch =
   if n <= 0 then ""
   else
-    grown = List.fold (fn acc _ -> if Str.len acc >= n then acc else acc + acc) ch (upto 20);
-    Str.slice grown 0 n.
+    grown = List.fold (fn acc _ -> if String.len acc >= n then acc else acc + acc) ch (upto 20);
+    String.slice grown 0 n.
 
 jsonStr : J.Json -> String -> String.
 jsonStr doc key =
@@ -98,7 +100,7 @@ finishCurl outFile child =
   waitRes = Child.wait 20000 child2;
   case waitRes of
     Ok 0 ->
-      codeStr = Str.trim (unwrap (Utf8.decode (unwrap readRes)));
+      codeStr = String.trim (unwrap (Utf8.decode (unwrap readRes)));
       status = parseInt codeStr;
       body = readNow outFile;
       (status, parseJson body)
@@ -166,7 +168,7 @@ runStaleSmoke smokeArgs _ =
                 (outRes, child4) = Child.read 65536 20000 child3;
                 waitRes = Child.wait 20000 child4;
                 outText = case outRes of
-                    Ok bytes -> Str.trim (unwrap (Utf8.decode bytes))
+                    Ok bytes -> String.trim (unwrap (Utf8.decode bytes))
                   | Err _ -> "";
                 (case waitRes of
                    Ok 0 ->
@@ -186,7 +188,7 @@ runSuite scratch maybeSmoke =
   _ = writeNow "{server}/notes.md" original;
   _ = H.writeRaw "{server}/binary" "\\000\\377";
   _ = H.qrOk server ["commit", "Seed direct workspace"];
-  initial = Str.trim (H.head server);
+  initial = String.trim (H.head server);
   port = H.pickPort Unit;
 
   case with managed (H.qrServer server port) as H.Server in {
@@ -227,7 +229,7 @@ runSuite scratch maybeSmoke =
     (stBig, _) = submitWrite (repeatChar 262145 "x") initial "notes.md";
     _ = H.assertTrue (stBig == 413) "oversized body returns 413";
 
-    _ = H.assertTrue (Str.trim (H.head server) == initial) "server HEAD unchanged after validation";
+    _ = H.assertTrue (String.trim (H.head server) == initial) "server HEAD unchanged after validation";
     _ = print "Direct workspace reads and validation: PASS";
 
     # 2. Conditional write and replication interoperability
@@ -240,7 +242,7 @@ runSuite scratch maybeSmoke =
     winBody = if c0 == 200 then body0 else body1;
     revision = jsonStr winDoc "revision";
     _ = H.assertTrue (jsonStr loseDoc "revision" == revision) "412 reports winning revision";
-    _ = H.assertTrue (Str.trim (H.head server) == revision and revision != initial) "server HEAD advanced to winner";
+    _ = H.assertTrue (String.trim (H.head server) == revision and revision != initial) "server HEAD advanced to winner";
 
     (_, curFile) = apiRequest "file" [("path", J.JStr "notes.md")];
     _ = H.assertTrue (jsonStr curFile "text" == winBody) "current file matches winner";
@@ -258,7 +260,7 @@ runSuite scratch maybeSmoke =
     _ = H.assertTrue (readNow "{server}/notes.md" == original) "server working tree untouched";
 
     _ = H.qrOk peer ["pull"];
-    _ = H.assertTrue (Str.trim (H.head peer) == revision) "peer HEAD matches winner after pull";
+    _ = H.assertTrue (String.trim (H.head peer) == revision) "peer HEAD matches winner after pull";
     _ = H.assertTrue (readNow "{peer}/notes.md" == winBody) "peer working tree matches winner";
     _ = print "Direct workspace conditional write and replication interoperability: PASS";
 
@@ -292,7 +294,7 @@ runSuite scratch maybeSmoke =
         (qr = get H.QrBin;
          smokeArgs = [smokeBin, qr, srv.url, "remote", tip];
          latestRev = runStaleSmoke smokeArgs tip;
-         _ = H.assertTrue (Str.trim (H.head server) == latestRev) "server HEAD matches latest after stale smoke";
+         _ = H.assertTrue (String.trim (H.head server) == latestRev) "server HEAD matches latest after stale smoke";
          (_, afterStale) = apiRequest "file" [("path", J.JStr "notes.md")];
          _ = H.assertTrue (jsonStr afterStale "text" == "Peer advanced after editor opened\n") "file text after stale smoke";
          _ = case perform H.Process.run (ProcessSpec (smokeArgs + ["save"]) "" [] "" 20000) of
@@ -307,7 +309,7 @@ runSuite scratch maybeSmoke =
          latestParents = jsonStrings (jsonList ((jsonList latestHist "entries") ! 0) "parents");
          _ = H.assertTrue (listEq latestParents [latestRev]) "linked editor save parent is latestRev";
          _ = H.qrOk peer ["pull"];
-         _ = H.assertTrue (Str.trim (H.head peer) == pubRev) "peer HEAD matches linked editor publish";
+         _ = H.assertTrue (String.trim (H.head peer) == pubRev) "peer HEAD matches linked editor publish";
          _ = H.assertTrue (readNow "{peer}/notes.md" == pubText) "peer working tree matches linked editor publish";
          H.assertTrue (readNow "{server}/notes.md" == original) "server working tree still untouched")
   } of
@@ -320,7 +322,7 @@ runSuite scratch maybeSmoke =
   maybeSmoke = if List.len argv > 0 then Some (argv ! 0) else None;
   case with qr as H.QrBin in
     handle H.Process.run spec -> H.liveProcess spec in
-      with managed (H.tempDir "qrepo-workspace-api") as H.Repo in {
+      with managed (H.managedTempDir "qrepo-workspace-api") as H.Repo in {
         runSuite (get H.Repo) maybeSmoke
       } of
     Ok _ -> Unit

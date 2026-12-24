@@ -8,8 +8,8 @@ J = use "std/jsondoc".
 Native = use "project".
 
 Axis = Type (Row | Column).
-Action = { name : String, argument : String }.
-Control = { key : String, action : Action, enabled : Bool }.
+Action = Record { name : String, argument : String }.
+Control = Record { key : String, action : Action, enabled : Bool }.
 Node = Type (Stack Axis String Int Int (List Node) | Heading String | Label String | Button Control String).
 
 browser onAction node = case node of

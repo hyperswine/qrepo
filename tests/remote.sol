@@ -1,3 +1,5 @@
+profile sol, effects.
+
 # tests/remote.sol -- Native server/CLI regressions, using disposable roots and
 # an ephemeral loopback port. Ported from the former remote.py.
 #
@@ -54,7 +56,7 @@ readBytesNow path =
 # Python's iterdir/listdir did)
 listDir dir =
   case perform H.Process.run (ProcessSpec ["ls", "-A", dir] "" [] "" 0) of
-    Ok (ProcessResult 0 out _) -> List.filter (fn n -> n != "") (Str.split 10 out)
+    Ok (ProcessResult 0 out _) -> List.filter (fn n -> n != "") (String.split 10 out)
   | Ok (ProcessResult code out err) -> error "ls {dir} exited {code}: {out}{err}"
   | Err e -> error "ls {dir}: {e}".
 
@@ -74,7 +76,7 @@ rawSend port mode data =
   _ = writeNow req (Hex.encode data);
   spec = ProcessSpec ["perl", "-e", clientScript, str port, mode, req] "" [] "" 30000;
   case perform H.Process.run spec of
-    Ok (ProcessResult 0 out _) -> Ok (unwrap (Hex.decode (Str.trim out)))
+    Ok (ProcessResult 0 out _) -> Ok (unwrap (Hex.decode (String.trim out)))
   | Ok (ProcessResult code _ err) -> Err "client exited {code}: {err}"
   | Err e -> Err e.
 
@@ -82,12 +84,12 @@ rawSend port mode data =
 # so the first CRLF / CRLFCRLF found in the hex text is byte-aligned.
 parseResponse data =
   hex = Hex.encode data;
-  lineEnd = Str.indexOf "0d0a" hex;
-  lineHex = if lineEnd < 0 then hex else Str.slice hex 0 lineEnd;
+  lineEnd = String.indexOf "0d0a" hex;
+  lineHex = if lineEnd < 0 then hex else String.slice hex 0 lineEnd;
   line = Utf8.decodeReplace (unwrap (Hex.decode lineHex));
-  words = Str.split 32 line;
+  words = String.split 32 line;
   status = if List.len words < 2 then error "bad status line: {line}" else parseInt (words ! 1);
-  sep = Str.indexOf "0d0a0d0a" hex;
+  sep = String.indexOf "0d0a0d0a" hex;
   at = sep / 2 + 4;
   body = if sep < 0 then Bytes.empty Unit else unwrap (Bytes.slice at (Bytes.len data - at) data);
   (status, body).
@@ -159,7 +161,7 @@ packed kind body =
   raw = Bytes.concat [utf8 "{kind}\n", body];
   (Hex.encode (Sha256.bytes raw), raw).
 
-zeros = Str.repeat 64 "0".
+zeros = String.repeat 64 "0".
 
 # a push the server must refuse (or fail on) without moving HEAD
 badPack port server before objects =
@@ -219,7 +221,7 @@ stageBasics server a b port =
     _ = writeFile b "bob.txt" "bob";
     _ = H.qrOk b ["commit", "bob"];
     before = H.head server;
-    _ = H.assertTrue (Str.contains "stale" (H.qrFail b ["push"])) "stale push refused";
+    _ = H.assertTrue (String.contains "stale" (H.qrFail b ["push"])) "stale push refused";
     _ = H.assertTrue (H.head server == before) "stale push leaves HEAD";
     _ = H.qrOk b ["pull"];
     _ = H.qrOk b ["push"];
@@ -252,7 +254,7 @@ stageBasics server a b port =
     _ = writeFile b "state.json" "\{\"alice\":3,\"bob\":1\}";
     _ = H.qrOk b ["commit", "conflict b"];
     prior2 = H.head b;
-    _ = H.assertTrue (Str.contains "conflict" (H.qrFail b ["pull"])) "same-field conflict reported";
+    _ = H.assertTrue (String.contains "conflict" (H.qrFail b ["pull"])) "same-field conflict reported";
     _ = H.assertTrue (H.head b == prior2 and jNum "alice" (parseJson "state.json" (readFile b "state.json")) == 3) "conflict preserves history and working file";
     _ = H.assertTrue (serverAlive Unit) "server still running";
     _ = writeFile b "state.json" "\{\"alice\":4,\"bob\":1\}";
@@ -330,10 +332,10 @@ stageRefusal root server port =
     (s405, _) = postOk port (Bytes.empty Unit) "/qrepo" "GET";
     _ = H.assertTrue (s405 == 405) "GET answered {s405}";
     chunked = unwrap (rawSend port "peek" (utf8 "POST /qrepo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"));
-    _ = H.assertTrue (Str.startsWith "HTTP/1.1 411" (Utf8.decodeReplace chunked)) "chunked body answered 411";
+    _ = H.assertTrue (String.startsWith "HTTP/1.1 411" (Utf8.decodeReplace chunked)) "chunked body answered 411";
     longHeader = Bytes.concat [utf8 "POST /qrepo HTTP/1.1\r\nX: ", unwrap (Bytes.fromList (List.map (fn _ -> 121) (List.range 1 70000)))];
     tooLong = unwrap (rawSend port "peek" longHeader);
-    _ = H.assertTrue (Str.startsWith "HTTP/1.1 431" (Utf8.decodeReplace tooLong)) "oversized header answered 431";
+    _ = H.assertTrue (String.startsWith "HTTP/1.1 431" (Utf8.decodeReplace tooLong)) "oversized header answered 431";
     # a body that stops short of its Content-Length, then a hang-up
     _ = unwrap (rawSend port "hangup" (utf8 "POST /qrepo HTTP/1.1\r\nContent-Length: 1000\r\n\r\nshort"));
     _ = H.assertTrue (jStr "head" (rpcOk port (v3 "head")) == before) "listener survives a hang-up";
@@ -349,7 +351,7 @@ stageRefusal root server port =
     held = listDir "{server}/.qrepo/objects";
     _ = H.assertTrue (List.all (fn o -> (id = Hex.encode (Sha256.bytes o); List.any (fn n -> n == id) held)) everything) "every fetched object is held by the server";
     # what is not a commit, or not held, is no claim to have anything
-    (_, same) = rpcFullOk port (List.append (v3 "fetch") [("have", J.JArr [J.JStr (Str.repeat 64 "f"), J.JStr "not an id", J.JNum 7])]);
+    (_, same) = rpcFullOk port (List.append (v3 "fetch") [("have", J.JArr [J.JStr (String.repeat 64 "f"), J.JStr "not an id", J.JNum 7])]);
     _ = H.assertTrue (List.len same == List.len everything) "bogus haves claim nothing";
     _ = print "Invalid packs, incomplete graphs, reserved paths, broken frames, negotiation, protocol version and listener survival: PASS";
     before
@@ -391,7 +393,7 @@ runSuite _ =
   qr = H.defaultQr Unit;
   with qr as H.QrBin in
     handle H.Process.run spec -> H.liveProcess spec in {
-      case with managed (H.tempDir "qrepo-remote-test") as H.Repo in {
+      case with managed (H.managedTempDir "qrepo-remote-test") as H.Repo in {
         runSuite Unit
       } of
         Ok _ -> Unit

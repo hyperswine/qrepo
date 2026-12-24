@@ -21,7 +21,7 @@ testApp argv =
   frameworks = "{app}/Contents/Frameworks";
   _ = T.run ["codesign", "--verify", "--deep", "--strict", app];
   links = T.capture ["otool", "-L", "{app}/Contents/MacOS/QRepoEditor"];
-  _ = if Str.contains "@rpath/libQRepoEditor.dylib" links then print "linked: @rpath/libQRepoEditor.dylib"
+  _ = if String.contains "@rpath/libQRepoEditor.dylib" links then print "linked: @rpath/libQRepoEditor.dylib"
       else T.fail "QRepoEditor does not link @rpath/libQRepoEditor.dylib";
   _ = if T.succeeds ["test", "-e", "{app}/Contents/MacOS/qrepo-editor-engine"] then T.fail "the app still carries qrepo-editor-engine" else Unit;
   scratch = T.scratchDir "/tmp/qrepo-editor-test.XXXXXX";
@@ -45,6 +45,9 @@ testApp argv =
   drafts = T.capture ["find", "{workspace}/.qrepo", "-maxdepth", "1", "-name", "editor-draft-*.json", "-print"];
   _ = if drafts == "" then print "Checkpoint bytes and draft cleanup: PASS" else T.fail "drafts left behind: {drafts}";
   _ = T.run [smoke, qr, workspace, "restart"];
+  columns = T.absDir "{scratch}/columns";
+  _ = T.run [qr, "--root", columns, "init"];
+  _ = T.run [smoke, qr, columns, "columns"];
   sol = T.envOr "SOL" "fpr";
   _ = T.runWith [("QR", qr)] [sol, "sol", "editor/test_sync.sol", smoke, scratch];
   _ = T.runWith [("QR", qr)] [sol, "sol", "tests/workspace_api.sol", smoke];
