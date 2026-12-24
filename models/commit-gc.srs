@@ -1,0 +1,38 @@
+# Intent: a commit and a gc at the same time, each holding the repository lock while it works.
+# What it abstracts: commit and gc in qr.fpr, as the README describes them. A commit stores its objects,
+# which nothing reaches yet, then moves HEAD. A gc notes what HEAD reaches, then removes the rest.
+# A commit can die at any step; its lock goes with its process.
+# This follows the README ("HEAD refers to a complete old or new checkpoint"), not every line of qr.fpr.
+# Neighbors: commit-gc-unlocked.srs is the same without the lock and shows why it is there.
+# Expected: headIsComplete VERIFIED.
+#
+# State: Lock Commit Gc Head Objects sys
+#   Lock     free | held
+#   Commit   c0 | c1 (has the lock) | cw (objects stored) | ch (HEAD moved) | cdone | cdead
+#   Gc       g0 | g1 (has the lock) | (gm old) | (gm new) (what it noted HEAD as) | gs (swept) | gdone
+#   Head     h1 | h2
+#   Objects  absent | present      the new checkpoint's objects
+import "bool.srs".
+
+free c0 G H O sys --> held c1 G H O sys.            [commitLocks]
+held c1 G H absent sys --> held cw G H present sys. [commitStoresObjects]
+held cw G h1 O sys --> held ch G h2 O sys.          [commitMovesHead]
+held ch G H O sys --> free cdone G H O sys.         [commitUnlocks]
+held c1 G H O sys --> free cdead G H O sys.         [commitDiesEarly]
+held cw G H O sys --> free cdead G H O sys.         [commitDiesAfterObjects]
+free C g0 H O sys --> held C g1 H O sys.            [gcLocks]
+held C g1 h1 O sys --> held C (gm old) h1 O sys.    [gcNotesOldHead]
+held C g1 h2 O sys --> held C (gm new) h2 O sys.    [gcNotesNewHead]
+held C (gm old) H O sys --> held C gs H absent sys. [gcRemovesUnreached]
+held C (gm new) H O sys --> held C gs H O sys.      [gcKeepsReached]
+held C gs H O sys --> free C gdone H O sys.         [gcUnlocks]
+
+init = free c0 g0 h1 absent sys.
+
+h2 isNew = true.
+h1 isNew = false.
+absent isAbsent = true.
+present isAbsent = false.
+L C G H O sys broken = (H isNew) (O isAbsent) and.
+
+check always not broken. [headIsComplete]

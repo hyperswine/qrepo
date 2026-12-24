@@ -1,0 +1,24 @@
+# Intent: the commit and the gc of commit-gc.srs without the repository lock.
+# Expected: headIsComplete VIOLATED: gc notes the old HEAD, the commit stores its objects and moves
+# HEAD, and gc removes the objects HEAD now names.
+#
+# State: Commit Gc Head Objects sys (as in commit-gc.srs, without the lock and its steps)
+import "bool.srs".
+
+c0 G H absent sys --> cw G H present sys.  [commitStoresObjects]
+cw G h1 O sys --> cdone G h2 O sys.        [commitMovesHead]
+cw G H O sys --> cdead G H O sys.          [commitDies]
+C g0 h1 O sys --> C (gm old) h1 O sys.     [gcNotesOldHead]
+C g0 h2 O sys --> C (gm new) h2 O sys.     [gcNotesNewHead]
+C (gm old) H O sys --> C gdone H absent sys. [gcRemovesUnreached]
+C (gm new) H O sys --> C gdone H O sys.    [gcKeepsReached]
+
+init = c0 g0 h1 absent sys.
+
+h2 isNew = true.
+h1 isNew = false.
+absent isAbsent = true.
+present isAbsent = false.
+C G H O sys broken = (H isNew) (O isAbsent) and.
+
+check always not broken. [headIsComplete]
