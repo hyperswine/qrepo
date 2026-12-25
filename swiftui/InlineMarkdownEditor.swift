@@ -7,12 +7,13 @@ struct InlineMarkdownEditor: NSViewRepresentable {
     let source: String
     let inline: Bool
     let editable: Bool
+    var changes: FileChanges? = nil
     let onEdit: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+        let scroll = ChangeTextView.scrollableTextView()
         let text = scroll.documentView as! NSTextView
         // Accessing layoutManager selects TextKit 1, which supports glyph substitution.
         text.layoutManager?.delegate = context.coordinator
@@ -24,8 +25,10 @@ struct InlineMarkdownEditor: NSViewRepresentable {
         text.isAutomaticDashSubstitutionEnabled = false
         text.isAutomaticTextReplacementEnabled = false
         text.isAutomaticLinkDetectionEnabled = false
-        text.textContainerInset = NSSize(width: 9, height: 8)
-        text.setAccessibilityLabel("Markdown source")
+        text.textContainerInset = NSSize(width: 2, height: 10)
+        text.textContainer?.lineFragmentPadding = 27
+        text.setAccessibilityLabel(inline ? "Inline Markdown" : "Text source")
+        text.setAccessibilityHelp("Green marks additions, blue marks replacements, red marks deletions. Orange dots mark unsaved edits. Click a marker to compare.")
         context.coordinator.update(text, with: self)
         return scroll
     }
@@ -49,6 +52,7 @@ struct InlineMarkdownEditor: NSViewRepresentable {
         func update(_ text: NSTextView, with next: InlineMarkdownEditor) {
             let styleChanged = editor.inline != next.inline
             editor = next
+            (text as? ChangeTextView)?.changes = next.changes
             text.isEditable = next.editable
             guard !text.hasMarkedText() else { return }
             if text.string != next.source {
@@ -259,5 +263,119 @@ enum MarkdownFormatting {
     private static func hide(_ range: NSRange, in storage: NSTextStorage, hidden: inout IndexSet) {
         hidden.insert(integersIn: range.location..<NSMaxRange(range))
         storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: range)
+    }
+}
+
+struct LineChange: Decodable, Equatable, Sendable {
+    let line, added, removed: Int
+    let before, after: String
+    var kind: String { added == 0 ? "Deleted" : removed == 0 ? "Added" : "Modified" }
+}
+
+struct FileChanges: Decodable, Equatable, Sendable {
+    let checkpoint, disk: [LineChange]?
+    let problem: String
+}
+
+// Store line numbers in source space. TextKit owns wrapping, folded Markdown
+// glyphs and scrolling, so marker positions follow layout rather than font size.
+final class ChangeTextView: NSTextView {
+    var changes: FileChanges? {
+        didSet { if oldValue != changes { needsDisplay = true } }
+    }
+    private var preview: NSPopover?
+    private var cachedStarts: [Int]?
+
+    override func didChangeText() {
+        cachedStarts = nil
+        super.didChangeText()
+    }
+
+    override var string: String {
+        didSet { cachedStarts = nil }
+    }
+
+    func lineStarts() -> [Int] {
+        if let cachedStarts { return cachedStarts }
+        var result = [0]
+        for (i, unit) in string.utf16.enumerated() where unit == 10 { result.append(i + 1) }
+        cachedStarts = result
+        return result
+    }
+
+    func marker(_ edit: LineChange, starts: [Int]) -> NSRect {
+        guard let layout = layoutManager, let container = textContainer else { return .zero }
+        func row(_ line: Int) -> NSRect {
+            if line >= starts.count || starts[line] >= (string as NSString).length {
+                layout.ensureLayout(for: container)
+                let end = layout.extraLineFragmentRect
+                return NSRect(x: 0, y: end.height > 0 ? end.minY : layout.usedRect(for: container).maxY,
+                              width: 0, height: max(12, end.height))
+            }
+            let glyph = layout.glyphIndexForCharacter(at: starts[line])
+            return layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        }
+        let top = textContainerOrigin.y + row(edit.line).minY
+        if edit.added == 0 { return NSRect(x: 17, y: top - 4, width: 9, height: 8) }
+        let bottom = textContainerOrigin.y + row(edit.line + edit.added).minY
+        return NSRect(x: 19, y: top + 1, width: 4, height: max(10, bottom - top - 2))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let changes, changes.checkpoint?.isEmpty == false || changes.disk?.isEmpty == false else { return }
+        let starts = lineStarts()
+        for edit in changes.checkpoint ?? [] {
+            let rect = marker(edit, starts: starts)
+            guard rect.intersects(dirtyRect) else { continue }
+            if edit.added == 0 {
+                NSColor.systemRed.setFill()
+                let triangle = NSBezierPath()
+                triangle.move(to: rect.origin)
+                triangle.line(to: NSPoint(x: rect.maxX, y: rect.midY))
+                triangle.line(to: NSPoint(x: rect.minX, y: rect.maxY))
+                triangle.close()
+                triangle.fill()
+            } else {
+                (edit.removed == 0 ? NSColor.systemGreen : .systemBlue).setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 1.5, yRadius: 1.5).fill()
+            }
+        }
+        NSColor.systemOrange.setFill()
+        for edit in changes.disk ?? [] {
+            let rect = marker(edit, starts: starts)
+            NSBezierPath(ovalIn: NSRect(x: 10, y: rect.minY + 2, width: 5, height: 5)).fill()
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard point.x < 28, let changes else { super.mouseDown(with: event); return }
+        let starts = lineStarts()
+        let disk = point.x < 16
+        let edits = disk ? changes.disk : changes.checkpoint
+        guard let edit = edits?.first(where: { marker($0, starts: starts).insetBy(dx: -11, dy: -3).contains(point) })
+        else { super.mouseDown(with: event); return }
+        let panel = NSPopover()
+        panel.behavior = .transient
+        let content = VStack(alignment: .leading, spacing: 10) {
+            Text("\(edit.kind) since \(disk ? "save" : "checkpoint")").font(.headline)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    if edit.removed > 0 { Text(verbatim: "− " + edit.before).foregroundStyle(.red) }
+                    if edit.added > 0 { Text(verbatim: "+ " + edit.after).foregroundStyle(.green) }
+                }.font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 210)
+            if edit.removed > 0 {
+                Button("Copy Previous") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(edit.before, forType: .string)
+                }
+            }
+        }.padding(14).frame(width: 360)
+        panel.contentViewController = NSHostingController(rootView: content)
+        preview = panel
+        panel.show(relativeTo: NSRect(origin: point, size: NSSize(width: 1, height: 1)), of: self, preferredEdge: .maxX)
     }
 }

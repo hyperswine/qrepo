@@ -31,7 +31,7 @@ Conflicts = Record { local : String, remote : String, files : List ConflictFile,
               selected : String, localText : String, remoteText : String, reviewing : Bool, problem : String }.
 SyncReview = Record { token : String, remoteKnown : Bool, remoteHead : String, state : String,
                conflicts : Bool, changes : List J.Json, outgoing : List Entry }.
-Model = Record { root : String, remote : String, remoteRevision : String, path : String, draft : String, saved : String,
+Model = Record { plan : J.Json, baseline : Result String String, root : String, remote : String, remoteRevision : String, path : String, draft : String, saved : String,
           revision : Int, status : String, listing : Listing, autoSync : Bool,
           documentMode : String, historical : String, historicalText : String, previewError : String,
           search : String, onlyFile : Bool, diffMode : Bool, confirmRestore : Bool,
@@ -62,7 +62,7 @@ emptyListing = { files = [], page = emptyPage, problem = "" }.
 
 limit = 262144.
 init : Unit -> Model .
-init u = { root = "", remote = "", remoteRevision = "", path = "", draft = "", saved = "", revision = 0,
+init u = { plan = J.JNull, baseline = Ok "", root = "", remote = "", remoteRevision = "", path = "", draft = "", saved = "", revision = 0,
            status = "Open a QRepo workspace to begin.", listing = emptyListing, autoSync = False,
            documentMode = "inline", historical = "", historicalText = "", previewError = "", search = "", onlyFile = False,
            diffMode = False, confirmRestore = False, recovery = emptyRecovery, recoveryOffered = False, conflicts = emptyConflicts, review = O.None }.
@@ -92,7 +92,7 @@ update (Edit path revision text) m =
 update Save m = if m.path == "" or not (dirty m) then (m, Idle) else (m, WriteMarkdown m.draft).
 update Checkpoint m =
   if hasConflicts m then (note m "Commit the merge to settle this conflict first.", Idle)
-  else if m.root == "" or m.path == "" then (m, Idle)
+  else if m.root == "" or m.recoveryOffered then (m, Idle)
   else if dirty m then (note m "Save your changes before creating a checkpoint.", Idle)
   else (m, MakeCheckpoint).
 update Sync m =
@@ -549,7 +549,8 @@ perform qr cmd m = case cmd of
     | Ok review -> ({ m | review = O.Some review }, ""))
   | SyncAutomatically -> autoSyncWorkspace qr m
   | SyncWorkspace plan -> refreshAfterSync qr (syncSummary qr m.root plan) m
-  | MakeCheckpoint -> case P.runWithin 30000 [qr, "--root", m.root, "commit", "Edit {m.path}"] of
+  | MakeCheckpoint -> case P.runWithin 30000 [qr, "--root", m.root, "commit",
+      (if m.path == "" then "Update workspace" else "Edit {m.path}"), "--expect-plan", text "token" m.plan] of
       Err why -> reply (Invalid "Checkpoint did not complete: {why}. Check QRepo history before retrying.") m
     | Ok r -> if r.status == 0 then reply (Checkpointed (S.trim r.out) (loadListing qr m.root (filterPath m) m.listing)) m
               else reply (Invalid "Checkpoint failed: {S.trim (if r.err == "" then r.out else r.err)}") m.
@@ -739,7 +740,7 @@ view m split = UI.pageWith UI.day UI.stack
       , action "chooseRemote" (not split and canSwitch m) "Connect to Server…"
       , action "refresh" (workspaceOpen m) "Refresh"
       , action "save" (dirty m) (if m.remote == "" then "Save" else "Publish")
-      , action "checkpoint" (not split and m.root != "" and m.path != "" and not (dirty m) and not (hasConflicts m)) "Checkpoint Workspace"
+      , action "checkpoint" (not split and canCompose m and canSwitch m) "Checkpoint Workspace"
       , action "sync" (not split and m.root != "" and not (dirty m) and not m.recoveryOffered) "Sync"
       , UI.button UI.btn [attr "native-action" "toggleAutoSync",
           attr "native-enabled" (if m.root != "" then "true" else "false"),
@@ -801,12 +802,64 @@ Host.emit : String -> Unit .
 
 Session = Record { current : Model, peer : Model, split : Bool, right : Bool }.
 
+# All offsets are zero-based source lines in the new text. A deletion
+# anchors at the following line (or EOF). Share the CLI's line matcher.
+liveHunks : List String -> Int -> (edits : List T.Edit | measure edits) -> List J.Json .
+liveHunks old shift edits = case edits of
+    Nil -> Nil
+  | e :: rest ->
+      i = T.startOf e;
+      removed = T.endOf e - i;
+      inserted = T.linesIn e;
+      added = L.length inserted;
+      J.JObj [("line", J.JNum (i + shift)), ("added", J.JNum added), ("removed", J.JNum removed),
+              ("before", J.JStr (strJoin "" (T.slice old i (T.endOf e)))),
+              ("after", J.JStr (strJoin "" inserted))] :: liveHunks old (shift + added - removed) rest.
+
+comparison before after =
+  if before == after then J.JArr Nil else
+  a = T.linesOf before;
+  b = T.linesOf after;
+  if L.length a + L.length b > 1600 then J.JNull
+  else J.JArr (liveHunks a 0 (T.editsOf a b 0)).
+
+fileChanges m =
+  if m.root == "" or m.path == "" then J.JNull else
+  disk = comparison m.saved m.draft;
+  checkpoint = case m.baseline of
+      Ok body -> if body == m.saved then disk else comparison body m.draft
+    | Err _ -> J.JNull;
+  J.JObj [("checkpoint", checkpoint), ("disk", disk),
+          ("problem", J.JStr (case m.baseline of Ok _ -> "" | Err why -> why))].
+
+# Refresh HEAD and both cached baselines together. Edits never spawn qr.
+withPlan qr plan m =
+  status = field "status" plan;
+  head = text "head" status;
+  added = L.any (fn c -> text "path" c == m.path and text "change" c == "A") (array "changes" status);
+  before = if text "token" plan == "" then Err "Workspace status unavailable"
+           else if m.path == "" or head == "" or added then Ok ""
+           else readPreview qr m.root m.path head;
+  { m | plan = plan, baseline = before }.
+
+refreshPlan qr state =
+  m = state.current;
+  result = case runQr qr m.root ["sync-plan", "--json"] of
+      Err why -> Err why
+    | Ok raw -> J.parse raw;
+  plan = case result of Ok json -> json | Err _ -> J.JNull;
+  current = withPlan qr plan m;
+  shown = case result of Ok _ -> current | Err why -> note current "Could not read changes: {why}";
+  { state | current = shown, peer = if state.split then withPlan qr plan state.peer else state.peer }.
+
 render state native =
   m = state.current;
   tree = view m state.split;
   title = case tree of G.El _ attrs _ -> Native.get "native-title" attrs | _ -> "";
   Host.emit (J.render (J.JObj
     [("title", J.JStr title), ("root", J.JStr m.root), ("remote", J.JStr m.remote), ("path", J.JStr m.path),
+     ("changes", fileChanges m), ("peerChanges", fileChanges state.peer),
+     ("workspace", field "status" m.plan), ("token", J.JStr (text "token" m.plan)),
      ("revision", J.JNum m.revision), ("dirty", J.JBool (dirty m)),
      ("autoSync", J.JBool m.autoSync), ("autoSyncReady", J.JBool (not state.split and autoSyncReady m)),
      ("right", J.JBool state.right), ("peerPath", J.JStr state.peer.path),
@@ -829,7 +882,7 @@ toggleSplit state =
     else ({ state | current = note m "Save or resolve the other column’s draft before closing it." }, "")
   else if not (canCompose m) then (state, "")
   else
-    blank = { init Unit | root = m.root, listing = (if m.onlyFile then { m.listing | page = emptyPage } else m.listing),
+    blank = { init Unit | plan = m.plan, root = m.root, listing = (if m.onlyFile then { m.listing | page = emptyPage } else m.listing),
               search = m.search, autoSync = m.autoSync, status = "Select another file or create a note." };
     ({ state | current = blank, peer = m, split = True, right = True }, "").
 
@@ -867,7 +920,10 @@ route qr j state =
   pane = text "pane" j;
   selected = if state.split and pane == (if state.right then "left" else "right") then focus state else state;
   m = selected.current;
-  if name == "split" then toggleSplit selected
+  if name == "reviewCheckpoint" then (selected, "reviewCheckpoint")
+  else if name == "checkpoint" and text "argument" j != "" and text "argument" j != text "token" m.plan then
+    ({ selected | current = note m "Workspace changed. Review again." }, "")
+  else if name == "split" then toggleSplit selected
   else if name == "focus" then (selected, "")
   else if state.split and name == "create" and selected.peer.path == text "path" j then
     ({ selected | current = note m "That file is already open." }, "")
@@ -884,9 +940,14 @@ route qr j state =
 step qr state = case Host.next Unit of
     Err _ -> (False, state)
   | Ok line ->
-      (next, native) = case J.parse line of Ok j -> route qr j state | Err _ -> (state, "");
-      _ = render next native;
-      (True, next).
+      j = case J.parse line of Ok parsed -> parsed | Err _ -> J.JNull;
+      (next, native) = route qr j state;
+      name = text "event" j;
+      final = if next.current.root != "" and L.member name ["workspace", "open", "save", "restore", "create",
+        "refresh", "reviewCheckpoint", "checkpoint", "confirmSync", "autoSync", "commitMerge", "editConflict",
+        "resolveOurs", "resolveTheirs", "resolveBoth"] then refreshPlan qr next else next;
+      _ = render final native;
+      (True, final).
 
 main = case Program.args Unit of
     [qr] ->

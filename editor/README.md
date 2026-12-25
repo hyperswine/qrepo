@@ -31,6 +31,30 @@ The bundle contains the native ExtBase/POSIX editor library and the Base/POSIX
   Automatic sync pauses while split. New notes and split editing require a
   local workspace without pending conflicts.
 
+## See what changed
+
+In local workspaces, the gutter compares each draft with the last checkpoint.
+Green marks additions, blue marks replacements and red triangles mark deletions.
+Orange dots compare the draft with the last saved text. Click a marker to see
+the previous and current lines and copy the old text. **⌘S** clears the orange
+dots. Checkpoint markers stay until you checkpoint or undo the changes.
+
+The floating bar shows line counts against the checkpoint. Move the pointer
+to the bottom of a column to reveal it again. Inline Markdown, source and
+plain text use the same line positions. The rendered preview has no gutter.
+Each comparison supports up to 1,600 lines across both versions combined.
+
+The **Changes** sidebar separates unsaved drafts from saved additions (A),
+modifications (M) and deletions (D). A file with both kinds appears twice.
+Use **⌘R** to refresh changes made by other programs.
+
+**⌘Return** refreshes the workspace and opens the checkpoint review.
+Save drafts and close the second column before confirming. The checkpoint
+includes all eligible saved changes, including files outside the editor.
+The bundled CLI checks the reviewed workspace again before publishing.
+If it changed, review the new list. This does not change Auto Sync or the
+separate server Publish workflow.
+
 ## Workspace workflow
 
 1. Select a format 2 repository with **Open Workspace**. To make a scratch
@@ -45,7 +69,7 @@ The bundle contains the native ExtBase/POSIX editor library and the Base/POSIX
    and show literal text in checkpoint history.
 3. Choose **Save** or press **⌘S**. Save checks the file against the opened
    version and uses QRepo's descriptor-relative, atomic writer.
-4. Choose **Checkpoint Workspace**. This checkpoints **all eligible workspace
+4. Review with **⌘Return** and choose **Checkpoint Workspace**. This checkpoints **all eligible workspace
    changes**, with a message based on the open file. Save and checkpoint are
    separate operations. **Sync** uses the workspace remote configured with
    `qr clone` or `qr remote`. Review the saved working changes and outgoing

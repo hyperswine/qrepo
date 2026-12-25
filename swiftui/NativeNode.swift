@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct NativeInteractions {
+    var changes: FileChanges? = nil
     var activate: (Node) -> Void
     var enabled: (Node) -> Bool
     var label: (Node) -> String = { $0.text }
@@ -25,7 +26,7 @@ extension Node {
     }
 }
 
-struct NativeWindowContent<Content: View, Recents: View>: View {
+struct NativeWindowContent<Content: View, Recents: View, Changes: View>: View {
     let node: Node
     let interactions: NativeInteractions
     let title: String
@@ -33,11 +34,12 @@ struct NativeWindowContent<Content: View, Recents: View>: View {
     let split: Bool
     @ViewBuilder let content: (Node) -> Content
     @ViewBuilder let recents: () -> Recents
+    @ViewBuilder let changes: () -> Changes
 
     var body: some View {
         NavigationSplitView {
             if let sidebar = node.nodes.first(where: { $0.role == "workspace-sidebar" }) {
-                WorkspaceSidebar(node: sidebar, interactions: interactions)
+                WorkspaceSidebar(changes: changes, node: sidebar, interactions: interactions)
                     .navigationSplitViewColumnWidth(min: 190, ideal: 230, max: 340)
             }
         } detail: {
@@ -124,7 +126,8 @@ struct AutoSyncToggle: View {
     }
 }
 
-private struct WorkspaceSidebar: View {
+private struct WorkspaceSidebar<Changes: View>: View {
+    @ViewBuilder let changes: () -> Changes
     let node: Node
     let interactions: NativeInteractions
 
@@ -150,6 +153,7 @@ private struct WorkspaceSidebar: View {
 
     var body: some View {
         List(selection: selection) {
+            changes()
             ForEach(node.items) { section in
                 Section(section.node.placeholder ?? "Workspace") {
                     ForEach(section.node.items) { item in
@@ -207,7 +211,7 @@ private struct DocumentModes: View {
                     NativeNode(node: content, interactions: interactions)
                 } else if let source = node.nodes.first {
                     InlineMarkdownEditor(source: interactions.text(source), inline: node.value == "inline",
-                                         editable: interactions.enabled(source)) { text in
+                                         editable: interactions.enabled(source), changes: interactions.changes) { text in
                         interactions.write(source, text)
                     }
                 }
@@ -312,14 +316,10 @@ struct NativeNode: View {
             Button(interactions.label(node)) { interactions.activate(node) }
                 .disabled(!interactions.enabled(node))
         case (_, "textarea"):
-            TextEditor(text: Binding(
-                get: { interactions.text(node) },
-                set: { interactions.write(node, $0) }
-            ))
-            .font(.system(size: 14, design: .monospaced))
-            .lineSpacing(4)
-            .padding(8)
-            .disabled(!interactions.enabled(node))
+            InlineMarkdownEditor(source: interactions.text(node), inline: false,
+                                 editable: interactions.enabled(node), changes: interactions.changes) { text in
+                interactions.write(node, text)
+            }
             .frame(minWidth: 240, minHeight: 220)
             .accessibilityLabel(node.placeholder ?? "Text source")
         default:

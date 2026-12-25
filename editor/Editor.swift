@@ -54,7 +54,21 @@ final class EditorHost: ObservableObject {
     @Published private(set) var searchText = ""
     @Published private(set) var syncing = false
     @Published private(set) var resolvingMerge = false
-    var busy: Bool { syncing || resolvingMerge }
+    @Published var reviewing = false
+    @Published private(set) var loadingReview = false
+    var busy: Bool { syncing || resolvingMerge || loadingReview || reviewing }
+
+    func unsaved(_ path: String) -> Bool {
+        guard let frame, !path.isEmpty else { return false }
+        return drafts[path] != nil || (frame.path == path && frame.dirty)
+            || (frame.peerPath == path && frame.peerDirty)
+    }
+
+    func confirmCheckpoint() {
+        guard reviewing, let frame, frame.canCheckpoint, !editing else { return }
+        reviewing = false
+        send(Event(event: "checkpoint", argument: frame.token))
+    }
 
     private var sequence = 0
     private var scheduledEdit: Task<Void, Never>?
@@ -136,6 +150,9 @@ final class EditorHost: ObservableObject {
             scheduleAutoSync(after: .seconds(2))
         }
         switch frame.effect {
+        case "reviewCheckpoint":
+            loadingReview = false
+            reviewing = true
         case "syncFinished": syncing = false
         case "mergeActionFinished": resolvingMerge = false
         case "pickWorkspace": choose(folder: true, root: frame.root)
@@ -264,7 +281,9 @@ final class EditorHost: ObservableObject {
     var interactions: NativeInteractions { controls(nil) }
 
     func controls(_ pane: String?) -> NativeInteractions {
-        NativeInteractions(
+        let right = pane == "right"
+        return NativeInteractions(
+            changes: right == frame?.right ? frame?.changes : frame?.peerChanges,
             activate: { [self] node in
                 action(node.action, pane: pane, argument: node.argument.isEmpty ? nil : node.argument)
             },
@@ -290,6 +309,13 @@ final class EditorHost: ObservableObject {
 
     func action(_ name: String, pane: String? = nil, argument: String? = nil) {
         guard !busy, transport != nil, error == nil else { return }
+        if name == "checkpoint" || name == "reviewCheckpoint" {
+            guard frame?.root.isEmpty == false else { return }
+            flushEdit()
+            loadingReview = true
+            send(Event(event: "reviewCheckpoint", pane: pane))
+            return
+        }
         if name == "newNote" {
             newNote(pane: pane)
             return
@@ -345,13 +371,18 @@ struct QRepoEditor: App {
                             column(frame, detail, right: false)
                             if frame.peer != nil { column(frame, detail, right: true) }
                         }
-                    } recents: { recentMenu }
+                    } recents: { recentMenu } changes: {
+                        if !frame.root.isEmpty { ChangesSidebar(host: host, frame: frame) }
+                    }
                 } else if host.error == nil {
                     ProgressView("Starting QRepo Editor…").padding()
                 }
                 if let error = host.error {
                     Text(error).foregroundStyle(.red).textSelection(.enabled).padding()
                 }
+            }
+            .sheet(isPresented: $host.reviewing) {
+                if let frame = host.frame { CheckpointSheet(host: host, frame: frame) }
             }
             .frame(minWidth: host.frame?.peer == nil ? 720 : 900, minHeight: 420)
             .task {
@@ -377,7 +408,9 @@ struct QRepoEditor: App {
             CommandGroup(replacing: .saveItem) {
                 fileCommand("save", title: "Save")
                     .keyboardShortcut("s")
-                fileCommand("checkpoint", title: "Checkpoint Workspace")
+                Button("Review Workspace Changes…") { host.action("reviewCheckpoint") }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(host.busy || host.frame?.root.isEmpty != false)
                 fileCommand("sync", title: "Sync")
                 if let action = host.frame?.tree.toolbarActions.first(where: { $0.node.action == "toggleAutoSync" })?.node {
                     AutoSyncToggle(node: action, interactions: host.interactions)
@@ -427,8 +460,19 @@ private struct EditorColumn: View {
     let dirty: Bool
     let split: Bool
     // The standalone Command Line Tools SDK does not ship SwiftUI's State macro.
-    private final class Hover: ObservableObject {
+    @MainActor private final class Hover: ObservableObject {
         @Published var visible = false
+        @Published var recent = true
+        @Published var overHUD = false
+        var timer: Task<Void, Never>?
+        func reveal() {
+            timer?.cancel()
+            recent = true
+            timer = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                self?.recent = false
+            }
+        }
     }
     @StateObject private var hover = Hover()
     @FocusState private var focused: Bool
@@ -453,7 +497,7 @@ private struct EditorColumn: View {
                 HStack(spacing: 8) {
                     Image(systemName: "doc.text").foregroundStyle(active ? Color.accentColor : Color.secondary)
                     Text(path).font(.headline).lineLimit(1).truncationMode(.middle).help(path)
-                    if dirty {
+                    if host.unsaved(path) {
                         Circle().fill(.secondary).frame(width: 7, height: 7).accessibilityLabel("Unsaved")
                     }
                     Spacer(minLength: 0)
@@ -481,7 +525,21 @@ private struct EditorColumn: View {
                     }
                 }
                 .frame(maxWidth: 840, maxHeight: .infinity, alignment: .topLeading)
-                .padding(split ? 12 : 20)
+                .padding(.horizontal, split ? 10 : 20)
+                .padding(.top, 12)
+                if let frame = host.frame, !frame.root.isEmpty {
+                    ChangeHUD(host: host, frame: frame, path: path, side: side, active: active)
+                        .opacity(hover.overHUD || hover.recent ? 1 : 0)
+                        .allowsHitTesting(hover.overHUD || hover.recent)
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                        .onHover { hover.overHUD = $0 }
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: hover.recent || hover.overHUD)
+                        .onAppear { hover.reveal() }
+                        .onChange(of: active ? frame.revision : frame.peerRevision) { _, _ in hover.reveal() }
+                        .onChange(of: frame.workspace?.head) { _, _ in hover.reveal() }
+                        .onChange(of: dirty) { _, _ in hover.reveal() }
+                }
             } else if node.role == "empty" {
                 VStack(spacing: 14) {
                     Image(systemName: "folder.badge.plus").font(.system(size: 42, weight: .light)).foregroundStyle(.tint)
@@ -508,9 +566,161 @@ private struct EditorColumn: View {
         .frame(minWidth: 290, maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .textBackgroundColor))
         .contentShape(Rectangle())
-        .onHover { hover.visible = $0 }
+        .onHover { hover.visible = $0; if $0 { hover.reveal() } }
         .focused($focused)
         .onChange(of: focused) { _, value in if value { select() } }
         .simultaneousGesture(TapGesture().onEnded { select() })
+    }
+}
+
+private extension Frame {
+    var canCheckpoint: Bool {
+        !token.isEmpty && workspace?.changes.isEmpty == false && workspace?.conflicts == false
+            && peer == nil && !dirty && tree.toolbarActions.contains {
+                $0.node.action == "checkpoint" && $0.node.enabled
+            }
+    }
+
+    var drafts: [String] {
+        [dirty ? path : "", peerDirty ? peerPath : ""].filter { !$0.isEmpty }
+    }
+}
+
+private struct Counts: View {
+    let added, removed: Int
+    var body: some View {
+        HStack(spacing: 5) {
+            Text("+\(added)").foregroundStyle(.green)
+            Text("−\(removed)").foregroundStyle(.red)
+        }.font(.caption.monospacedDigit().weight(.medium))
+    }
+}
+
+private struct ChangeRow: View {
+    let file: WorkspaceChange
+    var body: some View {
+        HStack(spacing: 7) {
+            Text(file.change).font(.caption.monospaced().bold())
+                .accessibilityLabel(file.change == "D" ? "Deleted" : file.change == "A" ? "Added" : "Modified")
+                .foregroundStyle(file.change == "D" ? Color.red : file.change == "A" ? .green : .blue)
+            Text(file.path).lineLimit(1).truncationMode(.middle).help(file.path)
+            Spacer(minLength: 2)
+            if file.text { Counts(added: file.added, removed: file.removed) }
+            else { Image(systemName: "doc").help("No text comparison") }
+        }
+    }
+}
+
+private struct ChangesSidebar: View {
+    @ObservedObject var host: EditorHost
+    let frame: Frame
+    var body: some View {
+        Section("Changes") {
+            ForEach([frame.path, frame.peerPath].filter { host.unsaved($0) }, id: \.self) { path in
+                HStack {
+                    Circle().fill(.orange).frame(width: 6, height: 6)
+                    Text(path).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    if let edits = (frame.path == path ? frame.changes : frame.peerChanges)?.disk, !edits.isEmpty {
+                        Counts(added: edits.reduce(0) { $0 + $1.added }, removed: edits.reduce(0) { $0 + $1.removed })
+                    }
+                    Text("Draft").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let status = frame.workspace {
+                ForEach(status.changes) { file in
+                    let canOpen = file.change != "D" && ["txt", "md", "markdown"].contains((file.path as NSString).pathExtension.lowercased()) && !frame.dirty && !host.editing
+                    Button {
+                        if canOpen { host.action("open", argument: file.path) }
+                        else { host.action("reviewCheckpoint") }
+                    } label: { ChangeRow(file: file).contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                }
+                Button("Review Saved Changes (\(status.changes.count))") { host.action("reviewCheckpoint") }
+                    .buttonStyle(.borderless).disabled(host.busy)
+            } else { Text("Changes unavailable").foregroundStyle(.secondary) }
+        }
+    }
+}
+
+private struct CheckpointSheet: View {
+    @ObservedObject var host: EditorHost
+    let frame: Frame
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Review Workspace Changes").font(.title2.bold())
+            if let status = frame.workspace {
+                HStack {
+                    Text("\(status.changes.count) saved files since \(status.head.isEmpty ? "the start" : String(status.head.prefix(8)))")
+                    Spacer()
+                    Counts(added: status.changes.reduce(0) { $0 + $1.added },
+                           removed: status.changes.reduce(0) { $0 + $1.removed })
+                }
+                Text("The checkpoint includes every listed change, including deletions.").foregroundStyle(.secondary)
+                List {
+                    ForEach(status.changes) { file in ChangeRow(file: file) }
+                    if !status.skipped.isEmpty {
+                        Section("Skipped") {
+                            ForEach(status.skipped, id: \.self) { Text($0).foregroundStyle(.secondary) }
+                        }
+                    }
+                }.listStyle(.inset).clipShape(RoundedRectangle(cornerRadius: 8))
+                if !frame.drafts.isEmpty {
+                    Text("Unsaved drafts are excluded. Save first — " + frame.drafts.joined(separator: ", ")).foregroundStyle(.orange)
+                }
+                if frame.peer != nil { Text("Close the other column before checkpointing.") }
+                if status.conflicts { Text("Resolve the open merge first.") }
+                if status.changes.isEmpty { Text("No saved changes since the last checkpoint.") }
+            } else { Text("Couldn’t read the workspace. Refresh and try again.") }
+            HStack {
+                Button("Close") { host.reviewing = false }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Checkpoint Workspace") { host.confirmCheckpoint() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!frame.canCheckpoint || host.editing)
+            }
+        }.padding(22).frame(width: 510, height: 400)
+    }
+}
+
+private struct ChangeHUD: View {
+    @ObservedObject var host: EditorHost
+    let frame: Frame
+    let path, side: String
+    let active: Bool
+    var body: some View {
+        let changes = active ? frame.changes : frame.peerChanges
+        let unsaved = host.unsaved(path)
+        let saved = frame.workspace?.changes.contains { $0.path == path } == true
+        let head = frame.workspace?.head ?? ""
+        let label = unsaved ? "Unsaved" : saved ? "Saved" : frame.workspace == nil ? "Unavailable" :
+            head.isEmpty ? "No checkpoint" : changes?.checkpoint?.isEmpty == true ? "Checkpointed" : "Check disk"
+        HStack(spacing: 10) {
+            Circle().fill(unsaved ? Color.orange : saved ? .blue : .secondary).frame(width: 7, height: 7)
+            Text(label).fontWeight(.medium)
+            if let edits = changes?.checkpoint {
+                if !edits.isEmpty {
+                    Counts(added: edits.reduce(0) { $0 + $1.added }, removed: edits.reduce(0) { $0 + $1.removed })
+                        .help("\(edits.count) changes since the last checkpoint")
+                } else if !head.isEmpty {
+                    Text(String(head.prefix(8))).monospaced().foregroundStyle(.secondary)
+                }
+            } else {
+                Image(systemName: "exclamationmark.triangle")
+                    .help(changes?.problem.isEmpty == false ? (changes?.problem ?? "") : "Over the 1,600-line comparison limit")
+            }
+            Divider().frame(height: 14)
+            Button(saved && !unsaved && frame.peer == nil ? "Checkpoint…" : "Review") {
+                host.action("reviewCheckpoint", pane: side)
+            }
+            if unsaved {
+                Button("Save") { host.action("save", pane: side) }.fontWeight(.semibold)
+            }
+        }.font(.caption).buttonStyle(.borderless).disabled(host.busy)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().stroke(.quaternary))
+            .shadow(color: .black.opacity(0.09), radius: 5, y: 2)
+            .padding(.vertical, 9)
     }
 }

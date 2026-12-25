@@ -349,15 +349,17 @@ writeCommit root state commitParents message =
 commit : String -> String -> Unit .
 commit root message = commitWith root message (if head root == "" then [] else [head root]) False.
 commitWith root message commitParents allowSame =
-  id = makeCommit root message commitParents allowSame;
+  id = makeCommit root message commitParents allowSame "";
   print "local checkpoint: {id}".
 
-makeCommit root message commitParents allowSame =
+makeCommit root message commitParents allowSame plan =
   _ = check (message != "") "commit message required";
   parent = head root;
   old = snapshot root parent;
   fs = scan root;
   state = tree fs;
+  # Verify the same tree we publish, inside the repository lock.
+  _ = check (plan == "" or plan == syncPlanToken root state) "workspace changed since review; review changes again";
   _ = check (allowSame or parent == "" or not (L.isEmpty (changes old state))) "nothing changed";
   publishCommit root message commitParents fs state.
 
@@ -1631,7 +1633,7 @@ gc root =
   _ = put root "verified" keptMarks;
   print "removed {L.length dead} unreachable objects ({bytes} bytes); kept {M.size live}".
 
-commands = "init|files --json|status [--json]|commit MESSAGE|history [--json]|history --page CURSOR PATH|diff|tag NAME|show REV PATH [--max-bytes N]|restore REV PATH [--force]|ignore PATTERN|gc|config [device NAME|merge-rules on|off]|sync-plan --json|sync [--json [--require-remote [--expect-plan TOKEN]]]|blame PATH [--json]|conflicts [--json]|resolve PATH ours|theirs|both|merge-json BASE LEFT RIGHT|serve PORT [--address ADDRESS]|serve-token|clone REMOTE [--token-stdin]|remote REMOTE [--token-stdin]|fetch|pull|push|commit-merge MESSAGE|recover".
+commands = "init|files --json|status [--json]|commit MESSAGE [--expect-plan TOKEN]|history [--json]|history --page CURSOR PATH|diff|tag NAME|show REV PATH [--max-bytes N]|restore REV PATH [--force]|ignore PATTERN|gc|config [device NAME|merge-rules on|off]|sync-plan --json|sync [--json [--require-remote [--expect-plan TOKEN]]]|blame PATH [--json]|conflicts [--json]|resolve PATH ours|theirs|both|merge-json BASE LEFT RIGHT|serve PORT [--address ADDRESS]|serve-token|clone REMOTE [--token-stdin]|remote REMOTE [--token-stdin]|fetch|pull|push|commit-merge MESSAGE|recover".
 usage _ = Program.fail 2 ("usage: qr [--root DIRECTORY] " + commands).
 
 run : String -> List String -> Unit .
@@ -1683,6 +1685,12 @@ dispatch root ["resolve", path, choice, "--expect", local, remote] =
 dispatch root ["resolve", path, choice] = resolveFile root path choice.
 dispatch root ["conflicts", "--json"] = showConflicts root True.
 dispatch root ("config" :: rest) = configure root rest.
+dispatch root ["commit", message, "--expect-plan", plan] =
+  _ = check (validId plan) "invalid checkpoint plan";
+  _ = check (not (exists (meta root "conflicts.json"))) "resolve the merge first";
+  parent = head root;
+  id = makeCommit root message (if parent == "" then [] else [parent]) False plan;
+  print "local checkpoint: {id}".
 dispatch root ["commit", message] = commit root message.
 dispatch root ["history"] = history root (head root).
 dispatch root ["diff"] = diff root.

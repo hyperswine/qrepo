@@ -1,6 +1,9 @@
 import Foundation
 
 struct Frame: Decodable, Sendable {
+    let workspace: WorkspaceStatus?
+    let changes, peerChanges: FileChanges?
+    let token: String
     let title: String
     let root: String
     let remote: String?
@@ -35,4 +38,18 @@ extension EmbeddedTransport {
             qr.withCString { qrepo_editor_run($0, context, read, publish) }
         }
     }
+}
+
+struct WorkspaceStatus: Decodable, Sendable {
+    let head: String
+    let conflicts: Bool
+    let changes: [WorkspaceChange]
+    let skipped: [String]
+}
+
+struct WorkspaceChange: Decodable, Sendable, Identifiable {
+    let path, change: String
+    let added, removed: Int
+    let text: Bool
+    var id: String { "saved:" + path }
 }

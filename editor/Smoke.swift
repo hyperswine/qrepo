@@ -33,6 +33,31 @@ struct EditorSmoke {
         let path = args[3] == "plain-text" ? "notes.txt" : "notes.md"
         let workspace = Event(event: "workspace", root: root)
         let open = Event(event: "open", argument: path)
+        if args[3] == "changes" {
+            let frames = try run(qr: qr, events: [
+                workspace, open,
+                Event(event: "edit", path: path, revision: 1, text: "hello 📝\nNEW\nkeep\n"),
+                Event(event: "reviewCheckpoint"), Event(event: "save"),
+                Event(event: "reviewCheckpoint"), Event(event: "checkpoint", argument: "stale"),
+                Event(event: "checkpoint"),
+                Event(event: "edit", path: path, revision: 2, text: "first\nhello 📝\nNEW\nkeep\n"),
+                Event(event: "split"), Event(event: "open", path: "other.txt")
+            ])
+            let edits = frames[3].changes?.checkpoint
+            precondition(edits?.map(\.kind) == ["Modified", "Deleted"])
+            precondition(edits?.map(\.line) == [1, 3])
+            precondition(edits?.first?.before == "old\n" && edits?.first?.after == "NEW\n")
+            precondition(frames[4].dirty && frames[4].effect == "reviewCheckpoint")
+            precondition(frames[5].changes?.disk == [] && frames[5].changes?.checkpoint == edits)
+            precondition(frames[6].workspace?.changes.map(\.change).sorted() == ["A", "D", "M"])
+            precondition(!frames[6].token.isEmpty && frames[7].workspace?.head == frames[1].workspace?.head)
+            precondition(frames[8].workspace?.changes.isEmpty == true && frames[8].changes?.checkpoint == [])
+            precondition(frames[8].workspace?.head != frames[1].workspace?.head)
+            precondition(frames[9].changes?.checkpoint?.first?.kind == "Added")
+            precondition(frames[11].peerChanges == frames[9].changes && frames[11].changes?.checkpoint == [])
+            print("Draft, disk, checkpoint, stale review and per-column changes: PASS")
+            return
+        }
         if args[3] == "columns" {
             let left = "First.md"
             let right = "Second.txt"
