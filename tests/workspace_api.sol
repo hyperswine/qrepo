@@ -181,13 +181,13 @@ runSuite : String -> Option String -> Unit | coeffect H.QrBin | effect H.Process
 runSuite scratch maybeSmoke =
   server = "{scratch}/server";
   peer = "{scratch}/peer";
-  _ = H.mkdirAll server;
-  _ = H.mkdirAll peer;
+  _ = H.mkdirAll server >>
+      H.mkdirAll peer;
   original = "# Initial note\n";
-  _ = H.qrOk server ["init"];
-  _ = writeNow "{server}/notes.md" original;
-  _ = H.writeRaw "{server}/binary" "\\000\\377";
-  _ = H.qrOk server ["commit", "Seed direct workspace"];
+  _ = H.qrOk server ["init"] >>
+      writeNow "{server}/notes.md" original >>
+      H.writeRaw "{server}/binary" "\\000\\377" >>
+      H.qrOk server ["commit", "Seed direct workspace"];
   initial = String.trim (H.head server);
   port = H.pickPort Unit;
 
@@ -197,9 +197,9 @@ runSuite scratch maybeSmoke =
 
     # 1. Direct workspace reads and validation
     (stFiles, filesDoc) = apiRequest "files" [];
-    _ = H.assertTrue (stFiles == 200) "files status 200";
-    _ = H.assertTrue (jsonStr filesDoc "revision" == initial) "files revision matches initial";
-    _ = H.assertTrue (listContains "notes.md" (jsonStrings (jsonList filesDoc "paths"))) "files lists notes.md";
+    _ = H.assertTrue (stFiles == 200) "files status 200" >>
+        H.assertTrue (jsonStr filesDoc "revision" == initial) "files revision matches initial" >>
+        H.assertTrue (listContains "notes.md" (jsonStrings (jsonList filesDoc "paths"))) "files lists notes.md";
 
     (_, fileDoc) = apiRequest "file" [("path", J.JStr "notes.md"), ("revision", J.JStr initial)];
     _ = H.assertTrue (jsonStr fileDoc "text" == original) "file text at initial";
@@ -229,8 +229,8 @@ runSuite scratch maybeSmoke =
     (stBig, _) = submitWrite (repeatChar 262145 "x") initial "notes.md";
     _ = H.assertTrue (stBig == 413) "oversized body returns 413";
 
-    _ = H.assertTrue (String.trim (H.head server) == initial) "server HEAD unchanged after validation";
-    _ = print "Direct workspace reads and validation: PASS";
+    _ = H.assertTrue (String.trim (H.head server) == initial) "server HEAD unchanged after validation" >>
+        print "Direct workspace reads and validation: PASS";
 
     # 2. Conditional write and replication interoperability
     body0 = "# First client\nCafé 🌱\n";
@@ -241,8 +241,8 @@ runSuite scratch maybeSmoke =
     loseDoc = if c0 == 200 then d1 else d0;
     winBody = if c0 == 200 then body0 else body1;
     revision = jsonStr winDoc "revision";
-    _ = H.assertTrue (jsonStr loseDoc "revision" == revision) "412 reports winning revision";
-    _ = H.assertTrue (String.trim (H.head server) == revision and revision != initial) "server HEAD advanced to winner";
+    _ = H.assertTrue (jsonStr loseDoc "revision" == revision) "412 reports winning revision" >>
+        H.assertTrue (String.trim (H.head server) == revision and revision != initial) "server HEAD advanced to winner";
 
     (_, curFile) = apiRequest "file" [("path", J.JStr "notes.md")];
     _ = H.assertTrue (jsonStr curFile "text" == winBody) "current file matches winner";
@@ -256,13 +256,13 @@ runSuite scratch maybeSmoke =
     _ = H.assertTrue (listEq revParents [initial]) "winner parent is initial";
 
     (_, idemDoc) = submitWrite winBody revision "notes.md";
-    _ = H.assertTrue (jsonStr idemDoc "revision" == revision) "idempotent re-submit returns same revision";
-    _ = H.assertTrue (readNow "{server}/notes.md" == original) "server working tree untouched";
+    _ = H.assertTrue (jsonStr idemDoc "revision" == revision) "idempotent re-submit returns same revision" >>
+        H.assertTrue (readNow "{server}/notes.md" == original) "server working tree untouched";
 
-    _ = H.qrOk peer ["pull"];
-    _ = H.assertTrue (String.trim (H.head peer) == revision) "peer HEAD matches winner after pull";
-    _ = H.assertTrue (readNow "{peer}/notes.md" == winBody) "peer working tree matches winner";
-    _ = print "Direct workspace conditional write and replication interoperability: PASS";
+    _ = H.qrOk peer ["pull"] >>
+        H.assertTrue (String.trim (H.head peer) == revision) "peer HEAD matches winner after pull" >>
+        H.assertTrue (readNow "{peer}/notes.md" == winBody) "peer working tree matches winner" >>
+        print "Direct workspace conditional write and replication interoperability: PASS";
 
     # 3. Pinned history pagination
     tip = List.fold (fn cur n ->
@@ -281,11 +281,11 @@ runSuite scratch maybeSmoke =
     _ = H.assertTrue (stNewer == 200) "newer write after page 1 returns 200";
 
     (_, older) = apiRequest "history" [("revision", J.JStr tip), ("cursor", J.JStr nextCursor)];
-    _ = H.assertTrue (jsonStr older "revision" == tip) "second page pinned to tip";
-    _ = H.assertTrue (jsonIsNull older "next") "second page has null next";
+    _ = H.assertTrue (jsonStr older "revision" == tip) "second page pinned to tip" >>
+        H.assertTrue (jsonIsNull older "next") "second page has null next";
     olderIds = List.map (fn e -> jsonStr e "id") (jsonList older "entries");
-    _ = H.assertTrue (listEq olderIds [revision, initial]) "second page entries are [revision, initial]";
-    _ = print "Direct workspace pinned history pagination: PASS";
+    _ = H.assertTrue (listEq olderIds [revision, initial]) "second page entries are [revision, initial]" >>
+        print "Direct workspace pinned history pagination: PASS";
 
     # 4. Optional linked editor smoke test
     case maybeSmoke of
@@ -307,10 +307,10 @@ runSuite scratch maybeSmoke =
          _ = H.assertTrue (pubText == "# Saved by the linked editor\n\nCheckpoint text.\n") "published text from linked editor";
          (_, latestHist) = apiRequest "history" [];
          latestParents = jsonStrings (jsonList ((jsonList latestHist "entries") ! 0) "parents");
-         _ = H.assertTrue (listEq latestParents [latestRev]) "linked editor save parent is latestRev";
-         _ = H.qrOk peer ["pull"];
-         _ = H.assertTrue (String.trim (H.head peer) == pubRev) "peer HEAD matches linked editor publish";
-         _ = H.assertTrue (readNow "{peer}/notes.md" == pubText) "peer working tree matches linked editor publish";
+         _ = H.assertTrue (listEq latestParents [latestRev]) "linked editor save parent is latestRev" >>
+             H.qrOk peer ["pull"] >>
+             H.assertTrue (String.trim (H.head peer) == pubRev) "peer HEAD matches linked editor publish" >>
+             H.assertTrue (readNow "{peer}/notes.md" == pubText) "peer working tree matches linked editor publish";
          H.assertTrue (readNow "{server}/notes.md" == original) "server working tree still untouched")
   } of
     Ok _ -> Unit

@@ -12,7 +12,7 @@ buildApp argv =
   t = T.toolchain Unit;
   output = T.absDir (case argv of [] -> "{dir}/build" | o :: _ -> o);
   scratch = T.scratchDir "{output}/editor-build.XXXXXX";
-  _ = T.fpr t ["build", "qr.fpr", "--system=posix", "--harts", "2", "--with", "posix.c", "-o", "{scratch}/qr"];
+  T.fpr t ["build", "qr.fpr", "--system=posix", "--harts", "2", "--with", "posix.c", "-o", "{scratch}/qr"];
   _ = T.fpr t ["build", "editor/main.fpr", "--embed", "--with", "posix.c", "--with", "editor/bridge.c",
     "--link", "-Wl,-exported_symbol,_qrepo_editor_run", "--link", "-Wl,-exported_symbol,_qrepo_editor_restartable",
     "-o", "{scratch}/libQRepoEditor.dylib"];
@@ -20,19 +20,19 @@ buildApp argv =
     "-import-objc-header", "editor/bridge.h", "-L", scratch, "-lQRepoEditor",
     "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"] + swiftSources + ["-o", "{scratch}/QRepoEditor"]);
   app = "{output}/QRepo Editor.app";
-  _ = T.run ["mkdir", "-p", "{app}/Contents/MacOS", "{app}/Contents/Frameworks", "{app}/Contents/Resources"];
-  _ = T.run ["install", "-m", "644", "editor/Info.plist", "{app}/Contents/Info.plist"];
-  _ = T.run ["install", "-m", "644", "editor/AppIcon.icns", "{app}/Contents/Resources/AppIcon.icns"];
-  _ = T.run ["install", "-m", "755", "{scratch}/qr", "{app}/Contents/MacOS/qr"];
-  _ = T.run ["install", "-m", "755", "{scratch}/QRepoEditor", "{app}/Contents/MacOS/QRepoEditor"];
+  T.run ["mkdir", "-p", "{app}/Contents/MacOS", "{app}/Contents/Frameworks", "{app}/Contents/Resources"];
+  T.run ["install", "-m", "644", "editor/Info.plist", "{app}/Contents/Info.plist"];
+  T.run ["install", "-m", "644", "editor/AppIcon.icns", "{app}/Contents/Resources/AppIcon.icns"];
+  T.run ["install", "-m", "755", "{scratch}/qr", "{app}/Contents/MacOS/qr"];
+  T.run ["install", "-m", "755", "{scratch}/QRepoEditor", "{app}/Contents/MacOS/QRepoEditor"];
   library = "{app}/Contents/Frameworks/libQRepoEditor.dylib";
-  _ = T.run ["install", "-m", "755", "{scratch}/libQRepoEditor.dylib", library];
-  _ = T.run ["rm", "-f", "{app}/Contents/MacOS/qrepo-editor-engine"];
-  _ = T.run ["codesign", "--force", "--sign", "-", library];
-  _ = T.run ["codesign", "--force", "--sign", "-", app];
+  T.run ["install", "-m", "755", "{scratch}/libQRepoEditor.dylib", library];
+  T.run ["rm", "-f", "{app}/Contents/MacOS/qrepo-editor-engine"];
+  T.run ["codesign", "--force", "--sign", "-", library];
+  T.run ["codesign", "--force", "--sign", "-", app];
   # Mark the bundle as updated after replacing its resources.
-  _ = T.run ["touch", app];
-  _ = T.run ["rm", "-rf", scratch];
+  T.run ["touch", app] >>
+  T.run ["rm", "-rf", scratch] >>
   print app.
 
 >! buildApp (args Unit).

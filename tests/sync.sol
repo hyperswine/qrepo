@@ -58,12 +58,12 @@ replaceFirst old new s =
   if i < 0 then s else String.sub s 0 i + new + dropPrefix (i + String.len old) s.
 
 writeIn root name text =
-  _ = runCmd ["/bin/sh", "-c", "mkdir -p \"$(dirname \"$1\")\"", "sh", "{root}/{name}"];
+  runCmd ["/bin/sh", "-c", "mkdir -p \"$(dirname \"$1\")\"", "sh", "{root}/{name}"] >>
   writeNow "{root}/{name}" text.
 
 fresh base name =
   p = "{base}/{name}";
-  _ = runCmd ["mkdir", p];
+  runCmd ["mkdir", p] >>
   p.
 
 listDir dir = splitLines (runCmd ["ls", "-A", dir]).
@@ -120,7 +120,7 @@ rpc port fields headers =
   if status != 200 then Err "HTTP {status}: {Utf8.decodeReplace reply}"
   else
     n = (case Bytes.u32be 0 reply of Some v -> v | None -> error "short rpc reply");
-    Ok (parseJson "rpc reply" (unwrap (Utf8.decode (unwrap (Bytes.slice 4 n reply))))).
+    Ok (parseJson "rpc reply" (unwrap (Bytes.slice 4 n reply |>? Utf8.decode))).
 
 headOp = [("version", J.JNum 3), ("op", J.JStr "head")].
 
@@ -156,17 +156,17 @@ underMiB limit root argv =
 stageTokens base =
   stage "Tokens" {
     server = fresh base "token-server";
-    _ = cmd server ["init"];
-    _ = writeIn server "a.txt" "one";
-    _ = cmd server ["commit", "seed"];
+    _ = cmd server ["init"] >>
+        writeIn server "a.txt" "one" >>
+        cmd server ["commit", "seed"];
     out = cmdFail server ["serve", str (H.pickPort Unit), "--address", "0.0.0.0"];
-    _ = H.assertTrue (String.contains "needs a token" out) "serve off loopback needs a token: {out}";
-    _ = cmd server ["serve-token"];
+    _ = H.assertTrue (String.contains "needs a token" out) "serve off loopback needs a token: {out}" >>
+        cmd server ["serve-token"];
     tokenFile = "{server}/.qrepo/server-token";
     token = String.trim (readNow tokenFile);
-    _ = H.assertTrue (String.len token == 64 and privateMode tokenFile) "server token is 64 chars and private";
-    _ = cmd server ["serve-token"];
-    _ = H.assertTrue (String.trim (readNow tokenFile) == token) "a second serve-token keeps the token";
+    _ = H.assertTrue (String.len token == 64 and privateMode tokenFile) "server token is 64 chars and private" >>
+        cmd server ["serve-token"] >>
+        H.assertTrue (String.trim (readNow tokenFile) == token) "a second serve-token keeps the token";
     _ = case with managed (H.qrServer server (H.pickPort Unit)) as H.Server in {
       s = get H.Server;
       bearer = [("Authorization", "Bearer " + token)];
@@ -186,18 +186,18 @@ stageTokens base =
       out1 = cmdFail a0 ["clone", str s.port];
       _ = H.assertTrue (String.contains "HTTP 401" out1) "clone without a token: {out1}";
       a = fresh base "token-a2";
-      _ = cmdIn a ["clone", "http://127.0.0.1:{s.port}/", "--token-stdin"] (token + "\n") True;
-      _ = H.assertTrue (H.head a == H.head server and readNow "{a}/a.txt" == "one") "clone with --token-stdin";
-      _ = H.assertTrue (privateMode "{a}/.qrepo/remote-token") "remote token is private";
-      _ = writeNow "{a}/a.txt" "two";
-      _ = cmd a ["commit", "edit"];
-      _ = cmd a ["push"];
-      _ = H.assertTrue (H.head a == H.head server) "push with the token";
-      _ = cmdIn a ["remote", str s.port, "--token-stdin"] "wrong" True;
-      _ = H.assertTrue (String.contains "HTTP 401" (cmdFail a ["fetch"])) "fetch with a wrong token is 401";
-      _ = H.assertTrue (String.contains "not printable" (cmdIn a ["remote", str s.port, "--token-stdin"] "a b\n" False)) "unprintable token refused";
-      _ = H.assertTrue (String.contains "printable ASCII" (cmdFail a ["remote", "http://x y"])) "unprintable URL refused";
-      _ = H.assertTrue (String.contains "a remote is a port" (cmdFail a ["remote", "ftp://example"])) "ftp URL refused";
+      _ = cmdIn a ["clone", "http://127.0.0.1:{s.port}/", "--token-stdin"] (token + "\n") True >>
+          H.assertTrue (H.head a == H.head server and readNow "{a}/a.txt" == "one") "clone with --token-stdin" >>
+          H.assertTrue (privateMode "{a}/.qrepo/remote-token") "remote token is private" >>
+          writeNow "{a}/a.txt" "two" >>
+          cmd a ["commit", "edit"] >>
+          cmd a ["push"] >>
+          H.assertTrue (H.head a == H.head server) "push with the token" >>
+          cmdIn a ["remote", str s.port, "--token-stdin"] "wrong" True >>
+          H.assertTrue (String.contains "HTTP 401" (cmdFail a ["fetch"])) "fetch with a wrong token is 401" >>
+          H.assertTrue (String.contains "not printable" (cmdIn a ["remote", str s.port, "--token-stdin"] "a b\n" False)) "unprintable token refused" >>
+          H.assertTrue (String.contains "printable ASCII" (cmdFail a ["remote", "http://x y"])) "unprintable URL refused" >>
+          H.assertTrue (String.contains "a remote is a port" (cmdFail a ["remote", "ftp://example"])) "ftp URL refused";
       spool = "{a}/.qrepo/spool/client";
       H.assertTrue (succeeds ["test", "-d", spool] and listDir spool == []) "client spool is empty"
     } of
@@ -205,15 +205,15 @@ stageTokens base =
     | Err why -> error "token server session failed: {why}";
     # a repository configured before URLs (protocol 2 wrote only a port)
     plain = fresh base "plain";
-    _ = cmd plain ["init"];
-    _ = writeIn plain "p.txt" "p";
-    _ = cmd plain ["commit", "p"];
+    _ = cmd plain ["init"] >>
+        writeIn plain "p.txt" "p" >>
+        cmd plain ["commit", "p"];
     _ = case with managed (H.qrServer plain (H.pickPort Unit)) as H.Server in {
       s = get H.Server;
       old = fresh base "old-config";
-      _ = cmd old ["init"];
-      _ = writeNow "{old}/.qrepo/remote.json" "\{\"host\": \"127.0.0.1\", \"port\": {s.port}}";
-      _ = cmd old ["pull"];
+      _ = cmd old ["init"] >>
+          writeNow "{old}/.qrepo/remote.json" "\{\"host\": \"127.0.0.1\", \"port\": {s.port}}" >>
+          cmd old ["pull"];
       H.assertTrue (readNow "{old}/p.txt" == "p") "pull with a protocol-2 remote.json"
     } of
       Ok _ -> Unit
@@ -228,14 +228,14 @@ ignoreFiles = [".DS_Store", "docs/.DS_Store", "docs/deep/.DS_Store", "a.tmp", "d
 stageIgnore base =
   stage "Ignore patterns" {
     r = fresh base "ignore";
-    _ = cmd r ["init"];
-    _ = List.each (fn f -> writeIn r f f) ignoreFiles;
+    _ = cmd r ["init"] >>
+        List.each (fn f -> writeIn r f f) ignoreFiles;
     _ = List.each (fn rule -> ( _ = cmd r ["ignore", rule]; Unit )) [".DS_Store", "*.tmp", "/notes.txt", "docs/*.bak", "build/", "v?.md"];
-    _ = List.each (fn bad -> H.assertTrue (String.contains "ignore expects a pattern" (cmdFail r ["ignore", bad])) "ignore refuses '{bad}'") ["../x", "a//b", ".", "/", ""];
-    _ = cmd r ["commit", "patterns"];
+    _ = List.each (fn bad -> H.assertTrue (String.contains "ignore expects a pattern" (cmdFail r ["ignore", bad])) "ignore refuses '{bad}'") ["../x", "a//b", ".", "/", ""] >>
+        cmd r ["commit", "patterns"];
     status = cmd r ["status"];
-    _ = H.assertTrue (String.startsWith "clean" status) "status after commit is clean: {status}";
-    _ = List.each (fn f -> H.rmFile "{r}/{f}") (List.append ignoreFiles [".qrepoignore"]);
+    _ = H.assertTrue (String.startsWith "clean" status) "status after commit is clean: {status}" >>
+        List.each (fn f -> H.rmFile "{r}/{f}") (List.append ignoreFiles [".qrepoignore"]);
     deleted = statusPaths "D " (cmd r ["status"]);
     _ = H.assertTrue (setEq deleted ["docs/notes.txt", "docs/deep/y.bak", "x.bak", "v22.md", "keep.md", ".qrepoignore"]) "deleted set: {deleted}";
     print "Ignore patterns: names at any depth, * and ?, anchored paths, directories: PASS"
@@ -253,9 +253,9 @@ repoHome _ =
 stageDefaults base =
   stage "Default ignores" {
     r = fresh base "defaults";
-    _ = cmd r ["init"];
-    _ = H.assertTrue (readNow "{r}/.qrepoignore" == readNow "{repoHome Unit}/default.qrepoignore") "init writes default.qrepoignore";
-    _ = List.each (fn f -> writeIn r f "x") (List.append scratchFiles ["notes.txt", "a~b.txt", "sub/kept.txt"]);
+    _ = cmd r ["init"] >>
+        H.assertTrue (readNow "{r}/.qrepoignore" == readNow "{repoHome Unit}/default.qrepoignore") "init writes default.qrepoignore" >>
+        List.each (fn f -> writeIn r f "x") (List.append scratchFiles ["notes.txt", "a~b.txt", "sub/kept.txt"]);
     added = statusPaths "A " (cmd r ["status"]);
     _ = H.assertTrue (setEq added [".qrepoignore", "notes.txt", "a~b.txt", "sub/kept.txt"]) "added set: {added}";
     # an empty repository pulling takes the remote's rules over the untouched
@@ -264,14 +264,14 @@ stageDefaults base =
       s = get H.Server;
       _ = cmd r ["commit", "defaults"];
       e = fresh base "empty-init";
-      _ = cmd e ["init"];
-      _ = cmd e ["remote", str s.port];
-      _ = cmd e ["pull"];
-      _ = H.assertTrue (readNow "{e}/.qrepoignore" == readNow "{r}/.qrepoignore" and H.fileExists "{e}/notes.txt") "an empty clone takes the remote's rules";
+      _ = cmd e ["init"] >>
+          cmd e ["remote", str s.port] >>
+          cmd e ["pull"] >>
+          H.assertTrue (readNow "{e}/.qrepoignore" == readNow "{r}/.qrepoignore" and H.fileExists "{e}/notes.txt") "an empty clone takes the remote's rules";
       e2 = fresh base "empty-init-edited";
-      _ = cmd e2 ["init"];
-      _ = writeNow "{e2}/.qrepoignore" "mine\n";
-      _ = cmd e2 ["remote", str s.port];
+      _ = cmd e2 ["init"] >>
+          writeNow "{e2}/.qrepoignore" "mine\n" >>
+          cmd e2 ["remote", str s.port];
       H.assertTrue (String.contains "dirty working copy" (cmdFail e2 ["pull"])) "an edited default refuses the pull"
     } of
       Ok _ -> Unit
@@ -293,9 +293,9 @@ stageCaches base =
       graph = "{a}/.qrepo/graph";
       marks = "{a}/.qrepo/verified";
       # a clone from nothing needs no ancestry yet
-      _ = H.assertTrue (readNow marks != "" and not (H.fileExists graph)) "clone writes marks, not generations";
-      _ = writeNow "{a}/other.txt" "x\n";
-      _ = cmd a ["commit", "other"];
+      _ = H.assertTrue (readNow marks != "" and not (H.fileExists graph)) "clone writes marks, not generations" >>
+          writeNow "{a}/other.txt" "x\n" >>
+          cmd a ["commit", "other"];
       _ = cmd a ["push"];  # is the remote head an ancestor of ours? generations, from here on
       _ = H.assertTrue (List.len (splitLines (readNow graph)) == 31) "31 generations: 30 from the server, 1 here";
       first = (case parseJson "history" (cmd a ["history", "--json"]) of
@@ -304,24 +304,24 @@ stageCaches base =
       # alter one generation, tear the last line: both fail their check
       ls = splitLines (readNow graph);
       altered = replaceFirst " 1 " " 999 " (ls ! 0) :: List.drop 1 ls;
-      _ = writeNow graph (joinLines altered + String.sub (lastItem ls) 0 30);
-      _ = writeNow "{a}/n.txt" "local\n";
-      _ = cmd a ["commit", "local"];
-      _ = writeNow "{server}/n.txt" "server\n";
-      _ = cmd server ["commit", "server"];
+      _ = writeNow graph (joinLines altered + String.sub (lastItem ls) 0 30) >>
+          writeNow "{a}/n.txt" "local\n" >>
+          cmd a ["commit", "local"] >>
+          writeNow "{server}/n.txt" "server\n" >>
+          cmd server ["commit", "server"];
       # the base was found: same line, both sides
-      _ = H.assertTrue (String.contains "merge conflict" (cmdFail a ["pull"])) "pull finds the base and conflicts";
-      _ = cmd a ["resolve", "n.txt", "ours"];
-      _ = cmd a ["commit-merge", "mine"];
-      _ = cmd a ["push"];
+      _ = H.assertTrue (String.contains "merge conflict" (cmdFail a ["pull"])) "pull finds the base and conflicts" >>
+          cmd a ["resolve", "n.txt", "ours"] >>
+          cmd a ["commit-merge", "mine"] >>
+          cmd a ["push"];
       # gone entirely: rebuilt
-      _ = H.rmFile graph;
-      _ = H.rmFile marks;
-      _ = writeNow "{server}/n.txt" "after\n";
+      _ = H.rmFile graph >>
+          H.rmFile marks >>
+          writeNow "{server}/n.txt" "after\n";
       _ = cmd server ["commit", "after"];  # the server's working tree was behind: this reverts, fine for a test
-      _ = H.assertTrue (jStr "state" (parseJson "sync" (cmd a ["sync", "--json"])) == "synced") "sync after the caches are gone";
-      _ = H.assertTrue (H.fileExists graph and H.fileExists marks) "caches rebuilt";
-      _ = H.assertTrue (jStr "sync" (parseJson "status" (cmd a ["status", "--json"])) == "same") "status says same";
+      _ = H.assertTrue (jStr "state" (parseJson "sync" (cmd a ["sync", "--json"])) == "synced") "sync after the caches are gone" >>
+          H.assertTrue (H.fileExists graph and H.fileExists marks) "caches rebuilt" >>
+          H.assertTrue (jStr "sync" (parseJson "status" (cmd a ["status", "--json"])) == "same") "status says same";
       # something missing BELOW verified history: fetch does not look again,
       # gc does, and removes nothing
       oldestTree = jStr "root_state" (objectJson a first);
@@ -330,12 +330,12 @@ stageCaches base =
              | _ -> error "tree {oldestTree} has no first entry");
       objects = "{a}/.qrepo/objects";
       saved = "{base}/saved-blob";
-      _ = runCmd ["cp", "{objects}/{blob}", saved];
-      _ = H.rmFile "{objects}/{blob}";
+      _ = runCmd ["cp", "{objects}/{blob}", saved] >>
+          H.rmFile "{objects}/{blob}";
       before = listDir objects;
-      _ = H.assertTrue (String.contains "missing object" (cmdFail a ["gc"])) "gc reports the missing object";
-      _ = H.assertTrue (listDir objects == before) "gc removed nothing";
-      _ = runCmd ["cp", saved, "{objects}/{blob}"];
+      _ = H.assertTrue (String.contains "missing object" (cmdFail a ["gc"])) "gc reports the missing object" >>
+          H.assertTrue (listDir objects == before) "gc removed nothing" >>
+          runCmd ["cp", saved, "{objects}/{blob}"];
       H.assertTrue (String.contains "removed" (cmd a ["gc"])) "gc succeeds once the object is back"
     } of
       Ok _ -> Unit
@@ -346,29 +346,29 @@ stageCaches base =
 stageCollection base =
   stage "Collection" {
     r = fresh base "gc";
-    _ = cmd r ["init"];
-    _ = writeNow "{r}/f.txt" "v1";
-    _ = cmd r ["commit", "v1"];
-    _ = cmd r ["tag", "first"];
-    _ = writeNow "{r}/f.txt" "v2";
-    _ = cmd r ["commit", "v2"];
+    _ = cmd r ["init"] >>
+        writeNow "{r}/f.txt" "v1" >>
+        cmd r ["commit", "v1"] >>
+        cmd r ["tag", "first"] >>
+        writeNow "{r}/f.txt" "v2" >>
+        cmd r ["commit", "v2"];
     objects = "{r}/.qrepo/objects";
     stray = "blob\nnothing names me";
     strayId = sha256hex stray;
-    _ = writeNow "{objects}/{strayId}" stray;
-    _ = writeNow "{objects}/.qr-tmp-1-1" "remains";
+    _ = writeNow "{objects}/{strayId}" stray >>
+        writeNow "{objects}/.qr-tmp-1-1" "remains";
     before = listDir objects;
     out = cmd r ["gc"];
-    _ = H.assertTrue (String.contains "removed 2 unreachable objects" out) "gc removes 2: {out}";
-    _ = H.assertTrue (listDir objects == List.filter (fn f -> f != strayId and f != ".qr-tmp-1-1") before) "only the stray and the temp went";
-    _ = H.assertTrue (cmd r ["show", "first", "f.txt"] == "v1" and cmd r ["show", "HEAD", "f.txt"] == "v2") "history intact after gc";
+    _ = H.assertTrue (String.contains "removed 2 unreachable objects" out) "gc removes 2: {out}" >>
+        H.assertTrue (listDir objects == List.filter (fn f -> f != strayId and f != ".qr-tmp-1-1") before) "only the stray and the temp went" >>
+        H.assertTrue (cmd r ["show", "first", "f.txt"] == "v1" and cmd r ["show", "HEAD", "f.txt"] == "v2") "history intact after gc";
     # a reachable object that is corrupt stops collection before anything goes
     _ = writeNow "{objects}/{strayId}" stray;
     v1 = sha256hex "blob\nv1";
     _ = writeNow "{objects}/{v1}" "blob\nV1";
     before2 = listDir objects;
-    _ = H.assertTrue (String.contains "integrity failure" (cmdFail r ["gc"])) "gc reports the corrupt object";
-    _ = H.assertTrue (listDir objects == before2) "a corrupt store loses nothing";
+    _ = H.assertTrue (String.contains "integrity failure" (cmdFail r ["gc"])) "gc reports the corrupt object" >>
+        H.assertTrue (listDir objects == before2) "a corrupt store loses nothing";
     # and a corrupt blob prints nothing
     (code, sout, serr) = qrRaw r ["show", "first", "f.txt"] "" 120000;
     _ = H.assertTrue (code != 0 and sout == "") "show of a corrupt blob prints nothing (exit {code}, stdout '{sout}', stderr '{serr}')";
@@ -380,18 +380,18 @@ stageCollection base =
 stageStreaming base =
   stage "Streaming" {
     server = fresh base "big-server";
-    _ = cmd server ["init"];
-    _ = List.each (fn i -> randomFile "{server}/big{i}.bin") (List.range 0 2);
-    _ = underMiB 32 server ["commit", "big"];
-    _ = underMiB 32 server ["status"];
+    _ = cmd server ["init"] >>
+        List.each (fn i -> randomFile "{server}/big{i}.bin") (List.range 0 2) >>
+        underMiB 32 server ["commit", "big"] >>
+        underMiB 32 server ["status"];
     _ = case with managed (H.qrServer server (H.pickPort Unit)) as H.Server in {
       s = get H.Server;
       a = fresh base "big-a";
-      _ = underMiB 32 a ["clone", str s.port];
-      _ = List.each (fn i -> H.assertTrue (sameFile "{a}/big{i}.bin" "{server}/big{i}.bin") "big{i}.bin cloned intact") (List.range 0 2);
-      _ = randomFile "{a}/big3.bin";
-      _ = cmd a ["commit", "more"];
-      _ = underMiB 32 a ["push"];
+      _ = underMiB 32 a ["clone", str s.port] >>
+          List.each (fn i -> H.assertTrue (sameFile "{a}/big{i}.bin" "{server}/big{i}.bin") "big{i}.bin cloned intact") (List.range 0 2) >>
+          randomFile "{a}/big3.bin" >>
+          cmd a ["commit", "more"] >>
+          underMiB 32 a ["push"];
       H.assertTrue (H.head a == H.head server) "push of big3.bin"
     } of
       Ok _ -> Unit
@@ -401,11 +401,11 @@ stageStreaming base =
 
 runSuite _ =
   base = get H.Repo;
-  _ = stageTokens base;
-  _ = stageIgnore base;
-  _ = stageDefaults base;
-  _ = stageCaches base;
-  _ = stageCollection base;
+  stageTokens base >>
+  stageIgnore base >>
+  stageDefaults base >>
+  stageCaches base >>
+  stageCollection base >>
   stageStreaming base.
 
 >!

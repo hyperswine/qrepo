@@ -20,8 +20,8 @@ buildCounter argv =
   _ = T.fpr t ["build", "swiftui/example/main.fpr", "--embed", "--with", "swiftui/example/bridge.c",
     "--link", "-Wl,-exported_symbol,_counter_run", "--link", "-Wl,-exported_symbol,_counter_restartable",
     "-o", "{output}/libCounter.dylib"];
-  _ = swiftc output [] "Counter";
-  _ = swiftc output ["-D", "SMOKE"] "CounterSmoke";
+  swiftc output [] "Counter" >>
+  swiftc output ["-D", "SMOKE"] "CounterSmoke" >>
   T.run ["{output}/CounterSmoke"].
 
 >! buildCounter (args Unit).

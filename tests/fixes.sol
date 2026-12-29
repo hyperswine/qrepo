@@ -144,7 +144,7 @@ withServer root body =
 
 fresh base name =
   p = "{base}/{name}";
-  _ = H.mkdirAll p;
+  H.mkdirAll p >>
   p.
 
 # ---- 1, 2. A remote tree may not name the metadata directory -----------------
@@ -169,26 +169,26 @@ oneHostile base item =
   _ = check (has "unsafe remote path" out) "{path}: {out}";
   # an honest server does not send such a tree either
   server = fresh base "s{i}";
-  _ = cmd server ["init"];
-  _ = List.each (fn o -> putBytes "{server}/.qrepo/objects/{oid o}" o) objects;
-  _ = writeFile "{server}/.qrepo/HEAD" (oid commit);
-  _ = withServer server (fn port -> cmdFail (fresh base "w{i}") ["clone", str port]);
+  _ = cmd server ["init"] >>
+      List.each (fn o -> putBytes "{server}/.qrepo/objects/{oid o}" o) objects >>
+      writeFile "{server}/.qrepo/HEAD" (oid commit) >>
+      withServer server (fn port -> cmdFail (fresh base "w{i}") ["clone", str port]);
   meta = listNames "{victim}/.qrepo";
-  _ = check (not (List.any (fn n -> n == "planted.txt" or n == "checkout.json") meta)) "{path}: {meta}";
-  _ = check (H.head victim == "" and not (exists_ "{victim}/ok.txt")) path;
+  check (not (List.any (fn n -> n == "planted.txt" or n == "checkout.json") meta)) "{path}: {meta}" >>
+  check (H.head victim == "" and not (exists_ "{victim}/ok.txt")) path >>
   check (has "clean" (cmd victim ["status"])) path.   # not wedged: commands still run
 
 case12 base casefolds =
   _ = List.each (oneHostile base) (List.zip (List.range 1 (List.len hostilePaths)) hostilePaths);
   # ...and the host adapter refuses by identity, whatever the policy above it says
   root = fresh base "identity";
-  _ = cmd root ["init"];
-  _ = writeFile "{root}/a.txt" "1";
-  _ = cmd root ["commit", "one"];
+  _ = cmd root ["init"] >>
+      writeFile "{root}/a.txt" "1" >>
+      cmd root ["commit", "one"];
   _ = if casefolds then (
         out = cmdFail root ["restore", "HEAD", ".QREPO/HEAD"];
-        _ = check (H.head root != "") out;
-        _ = cmdFail root ["show", "HEAD", ".QREPO/HEAD"];
+        _ = check (H.head root != "") out >>
+            cmdFail root ["show", "HEAD", ".QREPO/HEAD"];
         Unit)
       else Unit;
   suffix = if casefolds then "" else " (volume is case-sensitive: identity check not exercised)";
@@ -202,33 +202,33 @@ numbersDoc a b =
 
 case3 base =
   root = fresh base "numbers";
-  _ = cmd root ["init"];
-  _ = writeFile "{root}/base.json" (numbersDoc 1 1);
-  _ = writeFile "{root}/left.json" (numbersDoc 2 1);
-  _ = writeFile "{root}/right.json" (numbersDoc 1 2);
+  _ = cmd root ["init"] >>
+      writeFile "{root}/base.json" (numbersDoc 1 1) >>
+      writeFile "{root}/left.json" (numbersDoc 2 1) >>
+      writeFile "{root}/right.json" (numbersDoc 1 2);
   merged = parseJson "merge-json" (H.qrOk root ["merge-json", "base.json", "left.json", "right.json"]);
   want = parseJson "expected" (numbersDoc 2 2);
-  _ = check (canon merged == canon want) (canon merged);
+  check (canon merged == canon want) (canon merged) >>
   print "3. A JSON merge keeps integers past 62 bits exactly: PASS".
 
 # ---- 4. Symlinks, special files and a nested repository are skipped and said --
 
 case4 base =
   root = fresh base "scan";
-  _ = cmd root ["init"];
-  _ = writeFile "{root}/a.txt" "1";
-  _ = shellOk "cd {q root} && ln -s a.txt link && ln -s nowhere dangling && mkfifo pipe";
-  _ = H.mkdirAll "{root}/vendor/lib/.qrepo";
-  _ = writeFile "{root}/vendor/lib/.qrepo/HEAD" "x";
-  _ = writeFile "{root}/vendor/lib/code.txt" "kept";
-  _ = cmd root ["commit", "with things that are not versioned"];
+  _ = cmd root ["init"] >>
+      writeFile "{root}/a.txt" "1" >>
+      shellOk "cd {q root} && ln -s a.txt link && ln -s nowhere dangling && mkfifo pipe" >>
+      H.mkdirAll "{root}/vendor/lib/.qrepo" >>
+      writeFile "{root}/vendor/lib/.qrepo/HEAD" "x" >>
+      writeFile "{root}/vendor/lib/code.txt" "kept" >>
+      cmd root ["commit", "with things that are not versioned"];
   commit = parseJson "commit" (objectBody root (H.head root));
   tree = parseJson "tree" (objectBody root (jStr "root_state" commit));
   names = sortStrings (jKeys tree);
   _ = check (names == [".qrepoignore", "a.txt", "vendor/lib/code.txt"]) (str names);
   out = cmd root ["status"];
-  _ = List.each (fn name -> check (has "skipped (not versioned): {name} " out) "{name}: {out}") ["link", "dangling", "pipe", "vendor/lib/.qrepo"];
-  _ = check (has "clean" out) out;
+  List.each (fn name -> check (has "skipped (not versioned): {name} " out) "{name}: {out}") ["link", "dangling", "pipe", "vendor/lib/.qrepo"] >>
+  check (has "clean" out) out >>
   print "4. Symlinks, special files and nested metadata are skipped, reported, never followed: PASS".
 
 # ---- 5. History past 16 MiB, and one object past it, still clone, fetch and push
@@ -241,18 +241,18 @@ case5 base =
   server = fresh base "big-server";
   _ = cmd server ["init"];
   scratch = fresh base "big-scratch";
-  _ = shellOk "head -c {20 * 1024 * 1024} /dev/urandom > {q scratch}/big.bin && cp {q scratch}/big.bin {q server}/big.bin";
-  _ = cmd server ["commit", "20 MiB"];
+  _ = shellOk "head -c {20 * 1024 * 1024} /dev/urandom > {q scratch}/big.bin && cp {q scratch}/big.bin {q server}/big.bin" >>
+      cmd server ["commit", "20 MiB"];
   a = fresh base "big-a";
   b = fresh base "big-b";
   _ = withServer server (fn port ->
-    _ = cmd a ["clone", str port];
-    _ = check (sameFile "{a}/big.bin" "{scratch}/big.bin") "a/big.bin";
-    _ = shellOk "head -c {5 * 1024 * 1024} /dev/urandom > {q scratch}/more.bin && cp {q scratch}/more.bin {q a}/more.bin";
-    _ = cmd a ["commit", "5 MiB more"];
-    _ = cmd a ["push"];
-    _ = cmd b ["clone", str port];
-    _ = check (sameFile "{b}/more.bin" "{scratch}/more.bin" and sameFile "{b}/big.bin" "{scratch}/big.bin") "b files";
+    _ = cmd a ["clone", str port] >>
+        check (sameFile "{a}/big.bin" "{scratch}/big.bin") "a/big.bin" >>
+        shellOk "head -c {5 * 1024 * 1024} /dev/urandom > {q scratch}/more.bin && cp {q scratch}/more.bin {q a}/more.bin" >>
+        cmd a ["commit", "5 MiB more"] >>
+        cmd a ["push"] >>
+        cmd b ["clone", str port] >>
+        check (sameFile "{b}/more.bin" "{scratch}/more.bin" and sameFile "{b}/big.bin" "{scratch}/big.bin") "b files";
     check (H.head a == H.head b and H.head b == H.head server) "heads agree");
   print "5. A 20 MiB object and a 25 MiB history clone and push: PASS".
 
@@ -262,12 +262,12 @@ tempNames dir = List.filter (fn n -> String.startsWith ".qr-tmp-" n) (listNames 
 
 case6 base fault =
   root = fresh base "temp";
-  _ = cmd root ["init"];
-  _ = H.mkdirAll "{root}/sub";
-  _ = writeFile "{root}/sub/notes.txt" "v1";
-  _ = cmd root ["commit", "one"];
-  _ = writeFile "{root}/sub/notes.txt" "v2";
-  _ = cmd root ["commit", "two"];
+  _ = cmd root ["init"] >>
+      H.mkdirAll "{root}/sub" >>
+      writeFile "{root}/sub/notes.txt" "v1" >>
+      cmd root ["commit", "one"] >>
+      writeFile "{root}/sub/notes.txt" "v2" >>
+      cmd root ["commit", "two"];
   spec = ProcessSpec [fault, "--root", root, "restore", "HEAD", "sub/notes.txt", "--force"] "" [("QREPO_FAULT", "before:sub/notes.txt")] "" 30000;
   code = case perform H.Process.run spec of
     Ok (ProcessResult c _ _) -> c
@@ -277,9 +277,9 @@ case6 base fault =
   _ = check (List.len left == 1) (str left);
   _ = writeFile "{root}/.qr-tmp-mine" "a file of the user's, not ours";   # not the pattern: kept, and skipped
   out = cmd root ["status"];
-  _ = check (has "clean" out and not (has "A " out)) out;
-  _ = check (tempNames "{root}/sub" == [] and exists_ "{root}/.qr-tmp-mine") "temp file left";
-  _ = check (has "skipped (not versioned): .qr-tmp-mine" out) out;
+  check (has "clean" out and not (has "A " out)) out >>
+  check (tempNames "{root}/sub" == [] and exists_ "{root}/.qr-tmp-mine") "temp file left" >>
+  check (has "skipped (not versioned): .qr-tmp-mine" out) out >>
   print "6. A dead process's publication temp file is removed, never versioned: PASS".
 
 # ---- 7. A directory becomes a file, and a file a directory, across a pull -----
@@ -287,46 +287,46 @@ case6 base fault =
 rmTree path = shellOk "rm -rf {q path}".
 
 shapes base a b port =
-  _ = cmd a ["clone", str port];
-  _ = H.mkdirAll "{a}/a/deep";
-  _ = writeFile "{a}/a/deep/b.txt" "in a directory";
-  _ = writeFile "{a}/f" "a file";
-  _ = cmd a ["commit", "shapes"];
-  _ = cmd a ["push"];
-  _ = cmd b ["clone", str port];
-  _ = rmTree "{a}/a";
-  _ = writeFile "{a}/a" "now a file";
-  _ = H.rmFile "{a}/f";
-  _ = H.mkdirAll "{a}/f";
-  _ = writeFile "{a}/f/g" "now in a directory";
-  _ = cmd a ["commit", "shapes changed"];
-  _ = cmd a ["push"];
-  _ = cmd b ["pull"];
-  _ = check (readNow "{b}/a" == "now a file" and readNow "{b}/f/g" == "now in a directory" and H.head b == H.head a) "shapes traded";
-  _ = check (has "clean" (cmd b ["status"])) "b clean";
+  _ = cmd a ["clone", str port] >>
+      H.mkdirAll "{a}/a/deep" >>
+      writeFile "{a}/a/deep/b.txt" "in a directory" >>
+      writeFile "{a}/f" "a file" >>
+      cmd a ["commit", "shapes"] >>
+      cmd a ["push"] >>
+      cmd b ["clone", str port] >>
+      rmTree "{a}/a" >>
+      writeFile "{a}/a" "now a file" >>
+      H.rmFile "{a}/f" >>
+      H.mkdirAll "{a}/f" >>
+      writeFile "{a}/f/g" "now in a directory" >>
+      cmd a ["commit", "shapes changed"] >>
+      cmd a ["push"] >>
+      cmd b ["pull"] >>
+      check (readNow "{b}/a" == "now a file" and readNow "{b}/f/g" == "now in a directory" and H.head b == H.head a) "shapes traded" >>
+      check (has "clean" (cmd b ["status"])) "b clean";
   # a directory that holds work which is not in the checkpoint is not replaced, and the path is named
-  _ = rmTree "{a}/f";
-  _ = writeFile "{a}/f" "a file again";
-  _ = cmd a ["commit", "back"];
-  _ = cmd a ["push"];
-  _ = writeFile "{b}/f/untracked.txt" "mine";
-  _ = cmd b ["ignore", "f/untracked.txt"];
-  _ = cmd b ["commit", "ignore rule"];
+  _ = rmTree "{a}/f" >>
+      writeFile "{a}/f" "a file again" >>
+      cmd a ["commit", "back"] >>
+      cmd a ["push"] >>
+      writeFile "{b}/f/untracked.txt" "mine" >>
+      cmd b ["ignore", "f/untracked.txt"] >>
+      cmd b ["commit", "ignore rule"];
   out = cmdFail b ["pull"];
-  _ = check (has "f/untracked.txt" out and readNow "{b}/f/untracked.txt" == "mine" and exists_ "{b}/f/g") out;
-  _ = check (not (exists_ "{b}/.qrepo/checkout.json") and has "clean" (cmd b ["status"])) "pull refused cleanly";
+  _ = check (has "f/untracked.txt" out and readNow "{b}/f/untracked.txt" == "mine" and exists_ "{b}/f/g") out >>
+      check (not (exists_ "{b}/.qrepo/checkout.json") and has "clean" (cmd b ["status"])) "pull refused cleanly";
   # deleting the last file of a directory takes the directory with it
-  _ = H.mkdirAll "{a}/gone/deep";
-  _ = writeFile "{a}/gone/deep/x" "x";
-  _ = cmd a ["commit", "add gone"];
-  _ = cmd a ["push"];
+  _ = H.mkdirAll "{a}/gone/deep" >>
+      writeFile "{a}/gone/deep/x" "x" >>
+      cmd a ["commit", "add gone"] >>
+      cmd a ["push"];
   c = fresh base "shape-c";
-  _ = cmd c ["clone", str port];
-  _ = check (exists_ "{c}/gone/deep/x") "c has gone/deep/x";
-  _ = rmTree "{a}/gone";
-  _ = cmd a ["commit", "remove gone"];
-  _ = cmd a ["push"];
-  _ = cmd c ["pull"];
+  cmd c ["clone", str port] >>
+  check (exists_ "{c}/gone/deep/x") "c has gone/deep/x" >>
+  rmTree "{a}/gone" >>
+  cmd a ["commit", "remove gone"] >>
+  cmd a ["push"] >>
+  cmd c ["pull"] >>
   check (not (exists_ "{c}/gone")) "gone removed".
 
 case7 base =
@@ -344,10 +344,10 @@ runSuite _ =
   probe = fresh base "case";
   _ = writeFile "{probe}/x" "";
   casefolds = exists_ "{probe}/X";
-  _ = case12 base casefolds;
-  _ = case3 base;
-  _ = case4 base;
-  _ = case5 base;
+  _ = case12 base casefolds >>
+      case3 base >>
+      case4 base >>
+      case5 base;
   _ = case unwrap (Env.get "QR_FAULT") of
         EnvText fault -> if fault == "" then Unit else case6 base fault
       | EnvMissing -> Unit;

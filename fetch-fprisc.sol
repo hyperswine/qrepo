@@ -18,11 +18,11 @@ fetch _ =
         T.run ["git", "-C", dep, "remote", "add", "origin", url];
   _ = if T.capture ["git", "-C", dep, "status", "--porcelain", "--untracked-files=no"] == "" then Unit
       else T.fail "FP-RISC has local source changes in {dep}. Preserve them before fetching another revision.";
-  _ = T.run ["git", "-C", dep, "fetch", "--depth", "1", url, ref];
-  _ = T.run ["git", "-C", dep, "checkout", "-q", "--detach", "FETCH_HEAD"];
+  _ = T.run ["git", "-C", dep, "fetch", "--depth", "1", url, ref] >>
+      T.run ["git", "-C", dep, "checkout", "-q", "--detach", "FETCH_HEAD"];
   head = T.capture ["git", "-C", dep, "rev-parse", "HEAD"];
   _ = if explicitRef == "" and head != ref then T.fail "fetched {head}, expected {ref}" else Unit;
-  _ = print "fprisc at {T.capture ["git", "-C", dep, "log", "-1", "--format=%H %ad %s", "--date=short"]}";
+  print "fprisc at {T.capture ["git", "-C", dep, "log", "-1", "--format=%H %ad %s", "--date=short"]}" >>
   T.run ["make", "-C", dep, "fpr"].
 
 >! fetch Unit.

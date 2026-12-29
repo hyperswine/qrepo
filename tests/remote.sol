@@ -43,14 +43,13 @@ readFile root name = readNow "{root}/{name}".
 writeBytesNow path bytes =
   w = unwrap (Stream.openWrite path (Bytes.len bytes + 1));
   (result, w2) = Stream.writeChunk bytes w;
-  _ = unwrap (Stream.closeWrite w2);
-  unwrap result.
+  unwrap (Stream.closeWrite w2 |>? (fn _ -> result)).
 
 readBytesNow path =
   r = unwrap (Stream.openRead path 65536);
   (result, r2) = Stream.foldChunks (fn acc b -> b :: acc) [] r;
-  _ = unwrap (Stream.closeRead r2);
-  Bytes.concat (List.rev (unwrap result)).
+  data = unwrap (Stream.closeRead r2 |>? (fn _ -> result));
+  Bytes.concat (List.rev data).
 
 # names in a directory, via ls (fails if the directory is missing, as
 # Python's iterdir/listdir did)
@@ -98,9 +97,8 @@ parseResponse data =
 # client would not. Answers Ok (status, body), or Err when nothing came back.
 post port payload path method =
   head = utf8 "{method} {path} HTTP/1.1\r\nHost: qrepo\r\nContent-Length: {Bytes.len payload}\r\n\r\n";
-  case rawSend port "full" (Bytes.concat [head, payload]) of
-    Err e -> Err e
-  | Ok data -> if Bytes.len data == 0 then Err "the server closed the connection" else Ok (parseResponse data).
+  rawSend port "full" (Bytes.concat [head, payload]) |>? (fn data ->
+    if Bytes.len data == 0 then Err "the server closed the connection" else Ok (parseResponse data)).
 
 postOk port payload path method =
   case post port payload path method of
@@ -125,18 +123,15 @@ frames body = framesGo body 0 (Bytes.len body) [].
 rpcFull port fields objects =
   hdr = J.render (J.JObj (List.append fields [("objects", J.JNum (List.len objects))]));
   payload = Bytes.concat (frame (utf8 hdr) :: List.map frame objects);
-  case post port payload "/qrepo" "POST" of
-    Err e -> Err e
-  | Ok (status, reply) ->
-      if status != 200 then Err "HTTP {status}: {Utf8.decodeReplace reply}"
-      else (case frames reply of
-              first :: rest -> Ok (parseJson "rpc reply" (Utf8.decodeReplace first), rest)
-            | Nil -> Err "empty reply").
+  post port payload "/qrepo" "POST" |>? (fn response ->
+    (status, reply) = response;
+    if status != 200 then Err "HTTP {status}: {Utf8.decodeReplace reply}"
+    else case frames reply of
+        first :: rest -> Ok (parseJson "rpc reply" (Utf8.decodeReplace first), rest)
+      | Nil -> Err "empty reply").
 
 rpc port fields objects =
-  case rpcFull port fields objects of
-    Ok (h, _) -> Ok h
-  | Err e -> Err e.
+  mapOk (fn response -> (h, _) = response; h) (rpcFull port fields objects).
 
 rpcOk port fields =
   case rpc port fields [] of
@@ -211,94 +206,94 @@ faultBin _ =
 
 stageBasics server a b port =
   stage "Clone, Merges and Preservation" {
-    _ = H.qrOk a ["clone", str port];
-    _ = H.qrOk b ["clone", str port];
-    _ = H.assertTrue (H.head a == H.head b and H.head b == H.head server) "clones at the server's HEAD";
-    _ = H.assertTrue (readBytesNow "{a}/binary" == unwrap (Bytes.fromList (List.range 0 255))) "binary transferred intact";
-    _ = writeFile a "alice.txt" "alice";
-    _ = H.qrOk a ["commit", "alice"];
-    _ = H.qrOk a ["push"];
-    _ = writeFile b "bob.txt" "bob";
-    _ = H.qrOk b ["commit", "bob"];
+    _ = H.qrOk a ["clone", str port] >>
+        H.qrOk b ["clone", str port] >>
+        H.assertTrue (H.head a == H.head b and H.head b == H.head server) "clones at the server's HEAD" >>
+        H.assertTrue (readBytesNow "{a}/binary" == unwrap (Bytes.fromList (List.range 0 255))) "binary transferred intact" >>
+        writeFile a "alice.txt" "alice" >>
+        H.qrOk a ["commit", "alice"] >>
+        H.qrOk a ["push"] >>
+        writeFile b "bob.txt" "bob" >>
+        H.qrOk b ["commit", "bob"];
     before = H.head server;
-    _ = H.assertTrue (String.contains "stale" (H.qrFail b ["push"])) "stale push refused";
-    _ = H.assertTrue (H.head server == before) "stale push leaves HEAD";
-    _ = H.qrOk b ["pull"];
-    _ = H.qrOk b ["push"];
-    _ = H.qrOk a ["pull"];
-    _ = H.assertTrue (H.head a == H.head b and H.head b == H.head server) "converged after disjoint merge";
-    _ = H.assertTrue (readFile a "bob.txt" == "bob" and readFile b "alice.txt" == "alice") "disjoint files merged";
-    _ = writeFile a "state.json" "\{\"alice\":1,\"bob\":0\}";
-    _ = H.qrOk a ["commit", "alice json"];
-    _ = H.qrOk a ["push"];
-    _ = writeFile b "state.json" "\{\"alice\":0,\"bob\":1\}";
-    _ = H.qrOk b ["commit", "bob json"];
-    _ = H.qrOk b ["pull"];
-    _ = H.qrOk b ["push"];
-    _ = H.qrOk a ["pull"];
-    _ = H.assertTrue (stateIs (parseJson "state.json" (readFile a "state.json")) 1 1) "JSON fields merged";
-    _ = H.rmFile "{a}/alice.txt";
-    _ = H.qrOk a ["commit", "delete"];
-    _ = H.qrOk a ["push"];
-    _ = H.qrOk b ["pull"];
-    _ = H.assertTrue (not (H.fileExists "{b}/alice.txt")) "deletion pulled";
-    _ = writeFile b "bob.txt" "dirty";
+    _ = H.assertTrue (String.contains "stale" (H.qrFail b ["push"])) "stale push refused" >>
+        H.assertTrue (H.head server == before) "stale push leaves HEAD" >>
+        H.qrOk b ["pull"] >>
+        H.qrOk b ["push"] >>
+        H.qrOk a ["pull"] >>
+        H.assertTrue (H.head a == H.head b and H.head b == H.head server) "converged after disjoint merge" >>
+        H.assertTrue (readFile a "bob.txt" == "bob" and readFile b "alice.txt" == "alice") "disjoint files merged" >>
+        writeFile a "state.json" "\{\"alice\":1,\"bob\":0\}" >>
+        H.qrOk a ["commit", "alice json"] >>
+        H.qrOk a ["push"] >>
+        writeFile b "state.json" "\{\"alice\":0,\"bob\":1\}" >>
+        H.qrOk b ["commit", "bob json"] >>
+        H.qrOk b ["pull"] >>
+        H.qrOk b ["push"] >>
+        H.qrOk a ["pull"] >>
+        H.assertTrue (stateIs (parseJson "state.json" (readFile a "state.json")) 1 1) "JSON fields merged" >>
+        H.rmFile "{a}/alice.txt" >>
+        H.qrOk a ["commit", "delete"] >>
+        H.qrOk a ["push"] >>
+        H.qrOk b ["pull"] >>
+        H.assertTrue (not (H.fileExists "{b}/alice.txt")) "deletion pulled" >>
+        writeFile b "bob.txt" "dirty";
     prior = H.head b;
-    _ = H.qrFail b ["pull"];
-    _ = H.assertTrue (H.head b == prior and readFile b "bob.txt" == "dirty") "dirty pull refused and preserved";
-    _ = H.qrOk b ["restore", "HEAD", "bob.txt", "--force"];
+    _ = H.qrFail b ["pull"] >>
+        H.assertTrue (H.head b == prior and readFile b "bob.txt" == "dirty") "dirty pull refused and preserved" >>
+        H.qrOk b ["restore", "HEAD", "bob.txt", "--force"];
     # Same-field conflict preserves both committed history and working file.
-    _ = writeFile a "state.json" "\{\"alice\":2,\"bob\":1\}";
-    _ = H.qrOk a ["commit", "conflict a"];
-    _ = H.qrOk a ["push"];
-    _ = writeFile b "state.json" "\{\"alice\":3,\"bob\":1\}";
-    _ = H.qrOk b ["commit", "conflict b"];
+    _ = writeFile a "state.json" "\{\"alice\":2,\"bob\":1\}" >>
+        H.qrOk a ["commit", "conflict a"] >>
+        H.qrOk a ["push"] >>
+        writeFile b "state.json" "\{\"alice\":3,\"bob\":1\}" >>
+        H.qrOk b ["commit", "conflict b"];
     prior2 = H.head b;
-    _ = H.assertTrue (String.contains "conflict" (H.qrFail b ["pull"])) "same-field conflict reported";
-    _ = H.assertTrue (H.head b == prior2 and jNum "alice" (parseJson "state.json" (readFile b "state.json")) == 3) "conflict preserves history and working file";
-    _ = H.assertTrue (serverAlive Unit) "server still running";
-    _ = writeFile b "state.json" "\{\"alice\":4,\"bob\":1\}";
-    _ = H.qrOk b ["commit-merge", "manual resolution"];
-    _ = H.qrOk b ["push"];
-    _ = H.qrOk a ["pull"];
-    _ = H.assertTrue (H.head a == H.head b and H.head b == H.head server and jNum "alice" (parseJson "state.json" (readFile a "state.json")) == 4) "manual resolution published";
+    _ = H.assertTrue (String.contains "conflict" (H.qrFail b ["pull"])) "same-field conflict reported" >>
+        H.assertTrue (H.head b == prior2 and jNum "alice" (parseJson "state.json" (readFile b "state.json")) == 3) "conflict preserves history and working file" >>
+        H.assertTrue (serverAlive Unit) "server still running" >>
+        writeFile b "state.json" "\{\"alice\":4,\"bob\":1\}" >>
+        H.qrOk b ["commit-merge", "manual resolution"] >>
+        H.qrOk b ["push"] >>
+        H.qrOk a ["pull"] >>
+        H.assertTrue (H.head a == H.head b and H.head b == H.head server and jNum "alice" (parseJson "state.json" (readFile a "state.json")) == 4) "manual resolution published";
     print "Clone/binary transfer, stale push, disjoint merge, JSON merge, deletion, dirty/conflict preservation: PASS"
   }.
 
 stageConcurrent server a b =
   stage "Concurrent Pushes" {
     # Two actual simultaneous push processes: exactly one CAS succeeds.
-    _ = writeFile a "race-a" "A";
-    _ = H.qrOk a ["commit", "race A"];
-    _ = writeFile b "race-b" "B";
-    _ = H.qrOk b ["commit", "race B"];
+    _ = writeFile a "race-a" "A" >>
+        H.qrOk a ["commit", "race A"] >>
+        writeFile b "race-b" "B" >>
+        H.qrOk b ["commit", "race B"];
     ca = pushChild a;
     cb = pushChild b;
     codeA = childCode ca;
     codeB = childCode cb;
     _ = H.assertTrue ((codeA == 0 and codeB == 1) or (codeA == 1 and codeB == 0)) "exactly one push wins: [{codeA}, {codeB}]";
     (loser, winner) = if codeA != 0 then (a, b) else (b, a);
-    _ = H.qrOk loser ["pull"];
-    _ = H.qrOk loser ["push"];
-    _ = H.qrOk winner ["pull"];
-    _ = H.assertTrue (H.head a == H.head b and H.head b == H.head server) "converged after the race";
+    _ = H.qrOk loser ["pull"] >>
+        H.qrOk loser ["push"] >>
+        H.qrOk winner ["pull"] >>
+        H.assertTrue (H.head a == H.head b and H.head b == H.head server) "converged after the race";
     print "Concurrent pushes: one winner, merged retry retains both changes: PASS"
   }.
 
 stageFault server a b fault =
   stage "Checkout Journal Recovery" {
-    _ = writeFile a "bob.txt" "crash-safe remote update";
-    _ = H.qrOk a ["commit", "checkout crash"];
-    _ = H.qrOk a ["push"];
+    _ = writeFile a "bob.txt" "crash-safe remote update" >>
+        H.qrOk a ["commit", "checkout crash"] >>
+        H.qrOk a ["push"];
     prior = H.head b;
     spec = ProcessSpec [fault, "--root", b, "pull"] "" [("QREPO_FAULT", "after:bob.txt")] "" 30000;
     _ = case perform H.Process.run spec of
         Ok (ProcessResult code out err) -> H.assertTrue (code == 86) "fault pull exited {code}: {out}{err}"
       | Err e -> error "fault pull: {e}";
-    _ = H.assertTrue (H.head b == prior and H.fileExists "{b}/.qrepo/checkout.json") "interrupted checkout leaves HEAD and its journal";
-    _ = H.qrOk b ["recover"];
-    _ = H.assertTrue (H.head b == H.head server and readFile b "bob.txt" == "crash-safe remote update") "recover finishes the checkout";
-    _ = H.assertTrue (not (H.fileExists "{b}/.qrepo/checkout.json")) "journal removed after recover";
+    _ = H.assertTrue (H.head b == prior and H.fileExists "{b}/.qrepo/checkout.json") "interrupted checkout leaves HEAD and its journal" >>
+        H.qrOk b ["recover"] >>
+        H.assertTrue (H.head b == H.head server and readFile b "bob.txt" == "crash-safe remote update") "recover finishes the checkout" >>
+        H.assertTrue (not (H.fileExists "{b}/.qrepo/checkout.json")) "journal removed after recover";
     print "Interrupted multi-file checkout journal recovery: PASS"
   }.
 
@@ -307,15 +302,15 @@ stageRefusal root server port =
     # Refusal and worker isolation: malformed or invalid packs never advance HEAD.
     before = H.head server;
     answer = rpcOk port (List.append (v3 "push") [("expected", J.JStr "stale"), ("head", J.JStr zeros)]);
-    _ = H.assertTrue (not (jOk answer)) "stale expectation refused";
-    _ = List.each (fn objs -> badPack port server before objs) [[], [utf8 "blob\nbad"], [utf8 "neither a blob nor a tree"]];
-    _ = refused port server before ["../outside"];
-    _ = H.assertTrue (not (H.fileExists "{root}/outside")) "nothing written outside the root";
+    _ = H.assertTrue (not (jOk answer)) "stale expectation refused" >>
+        List.each (fn objs -> badPack port server before objs) [[], [utf8 "blob\nbad"], [utf8 "neither a blob nor a tree"]] >>
+        refused port server before ["../outside"] >>
+        H.assertTrue (not (H.fileExists "{root}/outside")) "nothing written outside the root";
     # the metadata directory under another casing, and a publication temp name
-    _ = refused port server before [".QREPO/HEAD"];
-    _ = refused port server before ["sub/.Qrepo/x"];
-    _ = refused port server before [".qr-tmp-1-1"];
-    _ = refused port server before ["a", "a/b"];
+    _ = refused port server before [".QREPO/HEAD"] >>
+        refused port server before ["sub/.Qrepo/x"] >>
+        refused port server before [".qr-tmp-1-1"] >>
+        refused port server before ["a", "a/b"];
     # a header that promises objects which never arrive; a frame cut short; a
     # header that is not JSON: the worker fails, the listener answers 500 and
     # goes on
@@ -337,13 +332,13 @@ stageRefusal root server port =
     tooLong = unwrap (rawSend port "peek" longHeader);
     _ = H.assertTrue (String.startsWith "HTTP/1.1 431" (Utf8.decodeReplace tooLong)) "oversized header answered 431";
     # a body that stops short of its Content-Length, then a hang-up
-    _ = unwrap (rawSend port "hangup" (utf8 "POST /qrepo HTTP/1.1\r\nContent-Length: 1000\r\n\r\nshort"));
-    _ = H.assertTrue (jStr "head" (rpcOk port (v3 "head")) == before) "listener survives a hang-up";
+    _ = unwrap (rawSend port "hangup" (utf8 "POST /qrepo HTTP/1.1\r\nContent-Length: 1000\r\n\r\nshort")) >>
+        H.assertTrue (jStr "head" (rpcOk port (v3 "head")) == before) "listener survives a hang-up";
     # one request at a time: the hang-up above was finished, and its spool emptied
-    _ = H.assertTrue (listDir "{server}/.qrepo/spool/serve" == []) "serve spool emptied";
-    _ = H.assertTrue (not (jOk (rpcOk port [("version", J.JNum 999), ("op", J.JStr "head")]))) "version 999 refused";
-    _ = H.assertTrue (not (jOk (rpcOk port [("version", J.JNum 1), ("op", J.JStr "head")]))) "version 1 refused";
-    _ = H.assertTrue (not (jOk (rpcOk port [("version", J.JNum 2), ("op", J.JStr "head")]))) "version 2 refused";
+    _ = H.assertTrue (listDir "{server}/.qrepo/spool/serve" == []) "serve spool emptied" >>
+        H.assertTrue (not (jOk (rpcOk port [("version", J.JNum 999), ("op", J.JStr "head")]))) "version 999 refused" >>
+        H.assertTrue (not (jOk (rpcOk port [("version", J.JNum 1), ("op", J.JStr "head")]))) "version 1 refused" >>
+        H.assertTrue (not (jOk (rpcOk port [("version", J.JNum 2), ("op", J.JStr "head")]))) "version 2 refused";
     # a fetch carries what the asker lacks: with everything, nothing; with nothing, all of it
     (_, everything) = rpcFullOk port (List.append (v3 "fetch") [("have", J.JArr [])]);
     (header, nothing) = rpcFullOk port (List.append (v3 "fetch") [("have", J.JArr [J.JStr before])]);
@@ -352,8 +347,8 @@ stageRefusal root server port =
     _ = H.assertTrue (List.all (fn o -> (id = Hex.encode (Sha256.bytes o); List.any (fn n -> n == id) held)) everything) "every fetched object is held by the server";
     # what is not a commit, or not held, is no claim to have anything
     (_, same) = rpcFullOk port (List.append (v3 "fetch") [("have", J.JArr [J.JStr (String.repeat 64 "f"), J.JStr "not an id", J.JNum 7])]);
-    _ = H.assertTrue (List.len same == List.len everything) "bogus haves claim nothing";
-    _ = print "Invalid packs, incomplete graphs, reserved paths, broken frames, negotiation, protocol version and listener survival: PASS";
+    _ = H.assertTrue (List.len same == List.len everything) "bogus haves claim nothing" >>
+        print "Invalid packs, incomplete graphs, reserved paths, broken frames, negotiation, protocol version and listener survival: PASS";
     before
   }.
 
@@ -364,15 +359,15 @@ runSuite _ =
   b = "{root}/bob";
   _ = List.each H.mkdirAll [server, a, b];
   port = H.pickPort Unit;
-  _ = H.qrOk server ["init"];
-  _ = writeFile server "state.json" "\{\"alice\":0,\"bob\":0\}";
-  _ = writeBytesNow "{server}/binary" (unwrap (Bytes.fromList (List.range 0 255)));
-  _ = H.qrOk server ["commit", "seed"];
+  _ = H.qrOk server ["init"] >>
+      writeFile server "state.json" "\{\"alice\":0,\"bob\":0\}" >>
+      writeBytesNow "{server}/binary" (unwrap (Bytes.fromList (List.range 0 255))) >>
+      H.qrOk server ["commit", "seed"];
 
   published = case with managed (H.qrServer server port) as H.Server in {
-    _ = ready port;
-    _ = stageBasics server a b port;
-    _ = stageConcurrent server a b;
+    _ = ready port >>
+        stageBasics server a b port >>
+        stageConcurrent server a b;
     fault = faultBin Unit;
     _ = if fault != "" then stageFault server a b fault else Unit;
     stageRefusal root server port
@@ -382,8 +377,8 @@ runSuite _ =
 
   # the first server is stopped; a new one on the same port and root
   case with managed (H.qrServer server port) as H.Server in {
-    _ = ready port;
-    _ = H.assertTrue (jStr "head" (rpcOk port (v3 "head")) == published) "restart keeps HEAD";
+    _ = ready port >>
+        H.assertTrue (jStr "head" (rpcOk port (v3 "head")) == published) "restart keeps HEAD";
     print "Server restart preserves published history: PASS"
   } of
     Ok _ -> Unit

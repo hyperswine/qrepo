@@ -50,7 +50,7 @@ benchOne count =
   case with managed (H.managedTempDir "qrepo-native-bench") as H.Repo in {
     stage "Benchmark" {
       initUs = runInRepo ["init"];
-      _ = populateFiles count;
+      populateFiles count;
       commitUs = runInRepo ["commit", "benchmark"];
       samples = List.map (fn _ -> runInRepo ["status"]) (upto 5);
       med = medianUs samples;

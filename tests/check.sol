@@ -47,7 +47,7 @@ commandRaw root argv =
   outFile = "{root}.raw-stdout";
   _ = shOk "out=$1; shift; exec \"$@\" > \"$out\"" (outFile :: qr :: "--root" :: root :: argv);
   bytes = readFileBytes outFile;
-  _ = H.rmFile outFile;
+  H.rmFile outFile >>
   bytes.
 
 # ---- byte helpers ------------------------------------------------------------
@@ -60,8 +60,7 @@ writeBytesNow : String -> Bytes -> Unit.
 writeBytesNow path bytes =
   w = unwrap (Stream.openWrite path 65536);
   (r, w2) = Stream.writeChunk bytes w;
-  _ = unwrap (Stream.closeWrite w2);
-  unwrap r.
+  unwrap (Stream.closeWrite w2 |>? (fn _ -> r)).
 
 # readBytes keeps a snapshot for the statement, so a file read twice would
 # answer its first contents; a read stream sees the disk now.
@@ -69,8 +68,8 @@ readFileBytes : String -> Bytes.
 readFileBytes path =
   r = unwrap (Stream.openRead path 65536);
   (chunks, r2) = Stream.foldChunks (fn acc chunk -> chunk :: acc) [] r;
-  _ = unwrap (Stream.closeRead r2);
-  Bytes.concat (L.reverse (unwrap chunks)).
+  data = unwrap (Stream.closeRead r2 |>? (fn _ -> chunks));
+  Bytes.concat (L.reverse data).
 
 # ---- repository readers ------------------------------------------------------
 
@@ -80,7 +79,7 @@ objectOf root oid kind =
   _ = H.assertTrue (Hex.encode (Sha256.bytes raw) == oid) "object {oid} hashes to its name";
   prefix = utf8 (kind + "\n");
   n = Bytes.len prefix;
-  _ = H.assertTrue (Bytes.len raw >= n and unwrap (Bytes.slice 0 n raw) == prefix) "object {oid} is a {kind}";
+  H.assertTrue (Bytes.len raw >= n and unwrap (Bytes.slice 0 n raw) == prefix) "object {oid} is a {kind}" >>
   unwrap (Bytes.slice n (Bytes.len raw - n) raw).
 
 parseJson label raw =
@@ -111,54 +110,54 @@ contentsText = "hello café 🌱\n".
 binaryList = (r = List.range 0 255; List.append r (List.append r r)).
 
 stageSnapshots root =
-  _ = cmdOk root ["init"];
-  _ = cmdFail root ["init"];
+  _ = cmdOk root ["init"] >>
+      cmdFail root ["init"];
   contents = utf8 contentsText;
-  _ = writeNow "{root}/a.txt" contentsText;
-  _ = writeNow "{root}/same.txt" contentsText;
-  _ = H.mkdirAll "{root}/sub";
-  _ = writeNow "{root}/sub/x.txt" "nested\n";
+  _ = writeNow "{root}/a.txt" contentsText >>
+      writeNow "{root}/same.txt" contentsText >>
+      H.mkdirAll "{root}/sub" >>
+      writeNow "{root}/sub/x.txt" "nested\n";
   binary = unwrap (Bytes.fromList binaryList);
-  _ = writeBytesNow "{root}/binary" binary;
-  _ = cmdOk root ["commit", "first"];
+  _ = writeBytesNow "{root}/binary" binary >>
+      cmdOk root ["commit", "first"];
   first = H.head root;
   t = tree root first;
-  _ = H.assertTrue (jGet "a.txt" t == jGet "same.txt" t) "identical files share a blob";
-  _ = H.assertTrue (objectOf root (jStr "a.txt" t) "blob" == contents) "a.txt blob";
-  _ = H.assertTrue (objectOf root (jStr "binary" t) "blob" == binary) "binary blob";
-  _ = H.assertTrue (commandRaw root ["show", "HEAD", "binary"] == binary) "show binary";
-  _ = H.assertTrue (commandRaw root ["show", "HEAD", "a.txt"] == contents) "show a.txt";
-  _ = H.assertTrue (jStrs (jGet "parents" (record root first)) == []) "first commit has no parents";
-  _ = H.assertTrue (String.contains "clean" (cmdOk root ["status"])) "clean after first commit";
-  _ = cmdOk root ["tag", "v1"];
-  _ = cmdFail root ["tag", "v1"];
-  _ = writeNow "{root}/a.txt" "updated\n";
-  _ = H.rmFile "{root}/same.txt";
+  _ = H.assertTrue (jGet "a.txt" t == jGet "same.txt" t) "identical files share a blob" >>
+      H.assertTrue (objectOf root (jStr "a.txt" t) "blob" == contents) "a.txt blob" >>
+      H.assertTrue (objectOf root (jStr "binary" t) "blob" == binary) "binary blob" >>
+      H.assertTrue (commandRaw root ["show", "HEAD", "binary"] == binary) "show binary" >>
+      H.assertTrue (commandRaw root ["show", "HEAD", "a.txt"] == contents) "show a.txt" >>
+      H.assertTrue (jStrs (jGet "parents" (record root first)) == []) "first commit has no parents" >>
+      H.assertTrue (String.contains "clean" (cmdOk root ["status"])) "clean after first commit" >>
+      cmdOk root ["tag", "v1"] >>
+      cmdFail root ["tag", "v1"] >>
+      writeNow "{root}/a.txt" "updated\n" >>
+      H.rmFile "{root}/same.txt";
   s = cmdOk root ["status"];
-  _ = H.assertTrue (String.contains "M a.txt" s and String.contains "D same.txt" s) "status lists changes: {s}";
-  _ = H.assertTrue (String.contains "updated" (cmdOk root ["diff"])) "diff shows the edit";
-  _ = cmdFail root ["restore", "v1", "a.txt"];
-  _ = cmdOk root ["restore", "v1", "a.txt", "--force"];
-  _ = H.assertTrue (readFileBytes "{root}/a.txt" == contents) "forced restore of a.txt";
-  _ = cmdFail root ["restore", "v1", "../outside", "--force"];
-  _ = cmdOk root ["commit", "remove duplicate"];
+  _ = H.assertTrue (String.contains "M a.txt" s and String.contains "D same.txt" s) "status lists changes: {s}" >>
+      H.assertTrue (String.contains "updated" (cmdOk root ["diff"])) "diff shows the edit" >>
+      cmdFail root ["restore", "v1", "a.txt"] >>
+      cmdOk root ["restore", "v1", "a.txt", "--force"] >>
+      H.assertTrue (readFileBytes "{root}/a.txt" == contents) "forced restore of a.txt" >>
+      cmdFail root ["restore", "v1", "../outside", "--force"] >>
+      cmdOk root ["commit", "remove duplicate"];
   second = H.head root;
   _ = H.assertTrue (jStrs (jGet "parents" (record root second)) == [first]) "second commit's parent";
   hist = cmdOk root ["history"];
-  _ = H.assertTrue (String.contains first hist and String.contains second hist) "history lists both commits";
-  _ = cmdFail root ["commit", "unchanged"];
-  _ = H.assertTrue (H.head root == second) "refused commit leaves HEAD";
-  _ = writeNow "{root}/binary" "changed";
-  _ = cmdOk root ["restore", "v1", "binary", "--force"];
-  _ = H.assertTrue (readFileBytes "{root}/binary" == binary) "forced restore of binary";
-  _ = H.mkdirAll "{root}/ignored";
-  _ = writeNow "{root}/ignored/data" "skip";
-  _ = cmdOk root ["ignore", "ignored/"];
-  _ = cmdOk root ["commit", "ignore directory"];
-  _ = H.assertTrue (not (jHas "ignored/data" (tree root (H.head root)))) "ignored file not in tree";
+  _ = H.assertTrue (String.contains first hist and String.contains second hist) "history lists both commits" >>
+      cmdFail root ["commit", "unchanged"] >>
+      H.assertTrue (H.head root == second) "refused commit leaves HEAD" >>
+      writeNow "{root}/binary" "changed" >>
+      cmdOk root ["restore", "v1", "binary", "--force"] >>
+      H.assertTrue (readFileBytes "{root}/binary" == binary) "forced restore of binary" >>
+      H.mkdirAll "{root}/ignored" >>
+      writeNow "{root}/ignored/data" "skip" >>
+      cmdOk root ["ignore", "ignored/"] >>
+      cmdOk root ["commit", "ignore directory"] >>
+      H.assertTrue (not (jHas "ignored/data" (tree root (H.head root)))) "ignored file not in tree";
   # ignored directories must actually be pruned
-  _ = shOk "ln -s \"$1\" \"$1/ignored/loop\"" [root];
-  _ = H.assertTrue (String.contains "clean" (cmdOk root ["status"])) "pruned ignored loop";
+  shOk "ln -s \"$1\" \"$1/ignored/loop\"" [root] >>
+  H.assertTrue (String.contains "clean" (cmdOk root ["status"])) "pruned ignored loop" >>
   print "Snapshots, binary/Unicode, deduplication, tags, history, restore and pruning: PASS".
 
 # ---- Stage 2: filesystem safety ----------------------------------------------
@@ -166,21 +165,21 @@ stageSnapshots root =
 # Forced restore through a symlinked parent is refused.
 traversal root =
   out = get Outside;
-  _ = writeNow "{out}/x.txt" "untouched";
-  _ = shOk "ln -s \"$1\" \"$2/sub\"" [out, root];
-  _ = cmdFail root ["restore", "v1", "sub/x.txt", "--force"];
-  _ = H.assertTrue (readNow "{out}/x.txt" == "untouched") "outside file untouched";
+  writeNow "{out}/x.txt" "untouched" >>
+  shOk "ln -s \"$1\" \"$2/sub\"" [out, root] >>
+  cmdFail root ["restore", "v1", "sub/x.txt", "--force"] >>
+  H.assertTrue (readNow "{out}/x.txt" == "untouched") "outside file untouched" >>
   H.rmFile "{root}/sub".
 
 # Ref publication replaces an inode, never truncates a hardlinked outside file.
 hardlink root =
   outside = "{get Outside}/ref";
   old = H.head root;
-  _ = writeNow outside old;
-  _ = H.rmFile "{root}/.qrepo/HEAD";
-  _ = shOk "ln \"$1\" \"$2\"" [outside, "{root}/.qrepo/HEAD"];
-  _ = writeNow "{root}/new" "new";
-  _ = cmdOk root ["commit", "hardlink safety"];
+  writeNow outside old >>
+  H.rmFile "{root}/.qrepo/HEAD" >>
+  shOk "ln \"$1\" \"$2\"" [outside, "{root}/.qrepo/HEAD"] >>
+  writeNow "{root}/new" "new" >>
+  cmdOk root ["commit", "hardlink safety"] >>
   H.assertTrue (readNow outside == old and H.head root != old) "hardlinked ref replaced, not truncated".
 
 # Run qr in a child process, its output discarded and its status passed on.
@@ -213,8 +212,8 @@ locking root =
   | Err _ -> False;
   released = unwrap (Child.wait 10000 holder2);
   status = unwrap (Child.wait 10000 p2);
-  _ = H.assertTrue stillRunning "status blocks while command.lock is held";
-  _ = H.assertTrue (released == 0) "lock holder exited cleanly";
+  H.assertTrue stillRunning "status blocks while command.lock is held" >>
+  H.assertTrue (released == 0) "lock holder exited cleanly" >>
   H.assertTrue (status == 0) "status after the lock is released exits {status}".
 
 invalidNameScript = "my $p = $ARGV[0] . \"/invalid-\\xff\"; if ($ARGV[1] eq 'rm') \{ unlink($p) or die $!; exit 0 } if (open(my $f, '>', $p)) \{ close $f; print \"created\"; exit 0 } if ($!\{EILSEQ}) \{ print \"refused\"; exit 0 } die \"$!\"".
@@ -236,30 +235,30 @@ stageSafety root =
   # a link is never followed into what it names.
   _ = shOk "ln -s /tmp \"$1/escape\"" [root];
   s = cmdOk root ["status"];
-  _ = H.assertTrue (String.contains "skipped (not versioned): escape" s and String.contains "clean" s) "symlink skipped: {s}";
-  _ = H.rmFile "{root}/escape";
-  _ = shOk "mkfifo \"$1/pipe\"" [root];
+  _ = H.assertTrue (String.contains "skipped (not versioned): escape" s and String.contains "clean" s) "symlink skipped: {s}" >>
+      H.rmFile "{root}/escape" >>
+      shOk "mkfifo \"$1/pipe\"" [root];
   s2 = cmdOk root ["status"];
-  _ = H.assertTrue (String.contains "skipped (not versioned): pipe" s2 and String.contains "clean" s2) "fifo skipped: {s2}";
-  _ = H.rmFile "{root}/pipe";
+  _ = H.assertTrue (String.contains "skipped (not versioned): pipe" s2 and String.contains "clean" s2) "fifo skipped: {s2}" >>
+      H.rmFile "{root}/pipe";
   # Parent traversal/symlink refusal during a forced restore.
   _ = shOk "rm \"$1/sub/x.txt\" && rmdir \"$1/sub\"" [root];
   _ = case with managed (H.managedTempDir "qrepo-outside") as Outside in { traversal root } of
     Ok _ -> Unit
   | Err why -> error "traversal: {why}";
-  _ = cmdOk root ["restore", "v1", "sub/x.txt", "--force"];
-  _ = H.assertTrue (readNow "{root}/sub/x.txt" == "nested\n") "restored sub/x.txt";
+  _ = cmdOk root ["restore", "v1", "sub/x.txt", "--force"] >>
+      H.assertTrue (readNow "{root}/sub/x.txt" == "nested\n") "restored sub/x.txt";
   _ = case with managed (H.managedTempDir "qrepo-outside") as Outside in { hardlink root } of
     Ok _ -> Unit
   | Err why -> error "hardlink: {why}";
-  _ = concurrency root;
-  _ = locking root;
-  _ = invalidName root;
+  _ = concurrency root >>
+      locking root >>
+      invalidName root;
   current = H.head root;
-  _ = appendNow "{root}/.qrepo/objects/{current}" " ";
-  _ = cmdFail root ["history"];
-  _ = cmdFail root ["commit", "corrupt"];
-  _ = H.assertTrue (H.head root == current) "corrupt object leaves HEAD";
+  appendNow "{root}/.qrepo/objects/{current}" " " >>
+  cmdFail root ["history"] >>
+  cmdFail root ["commit", "corrupt"] >>
+  H.assertTrue (H.head root == current) "corrupt object leaves HEAD" >>
   print "Symlinks, special files, hardlinks, traversal, locking, concurrency, integrity: PASS".
 
 # ---- Stage 3: JSON merge -----------------------------------------------------
@@ -267,17 +266,17 @@ stageSafety root =
 writeJson root name value = writeNow "{root}/{name}" (J.render value).
 
 mergeOk root b l r expected =
-  _ = writeJson root "b" b;
-  _ = writeJson root "l" l;
-  _ = writeJson root "r" r;
+  _ = writeJson root "b" b >>
+      writeJson root "l" l >>
+      writeJson root "r" r;
   out = cmdOk root ["merge-json", "b", "l", "r"];
   H.assertTrue (canon (parseJson "merge-json" out) == canon expected) "merge-json gave {out}, expected {J.render expected}".
 
 mergeFail root b l r =
-  _ = writeJson root "b" b;
-  _ = writeJson root "l" l;
-  _ = writeJson root "r" r;
-  _ = cmdFail root ["merge-json", "b", "l", "r"];
+  writeJson root "b" b >>
+  writeJson root "l" l >>
+  writeJson root "r" r >>
+  cmdFail root ["merge-json", "b", "l", "r"] >>
   Unit.
 
 obj kvs = J.JObj (List.map (fn kv -> (case kv of (k, v) -> (k, J.JNum v))) kvs).
@@ -287,21 +286,21 @@ stageMerge root =
   base = obj [("a", 1), ("b", 1)];
   left = obj [("a", 2), ("b", 1)];
   right = obj [("a", 1), ("b", 2)];
-  _ = mergeOk root base left right (obj [("a", 2), ("b", 2)]);
-  _ = mergeFail root base left (obj [("a", 3), ("b", 1)]);
-  _ = mergeFail root base (obj [("b", 1)]) left;
-  _ = mergeOk root (J.JObj []) (J.JObj [("x", J.JNull)]) (J.JObj []) (J.JObj [("x", J.JNull)]);
-  _ = mergeOk root base left left left;
-  _ = mergeFail root (J.JArr []) (J.JArr [J.JNum 1]) (J.JArr [J.JNum 2]);
+  mergeOk root base left right (obj [("a", 2), ("b", 2)]) >>
+  mergeFail root base left (obj [("a", 3), ("b", 1)]) >>
+  mergeFail root base (obj [("b", 1)]) left >>
+  mergeOk root (J.JObj []) (J.JObj [("x", J.JNull)]) (J.JObj []) (J.JObj [("x", J.JNull)]) >>
+  mergeOk root base left left left >>
+  mergeFail root (J.JArr []) (J.JArr [J.JNum 1]) (J.JArr [J.JNum 2]) >>
   print "Recursive JSON merge, conflicts, null/absence, atomic arrays: PASS".
 
 # ---- Stage 4: crash injection ------------------------------------------------
 
 crashAt faultQr stage =
   root = get H.Repo;
-  _ = cmdOk root ["init"];
-  _ = writeNow "{root}/a" "old";
-  _ = cmdOk root ["commit", "old"];
+  _ = cmdOk root ["init"] >>
+      writeNow "{root}/a" "old" >>
+      cmdOk root ["commit", "old"];
   old = H.head root;
   _ = writeNow "{root}/a" "new";
   spec = ProcessSpec [faultQr, "--root", root, "commit", "new"] "" [("QREPO_FAULT", "{stage}:.qrepo/HEAD")] "" 30000;
@@ -313,8 +312,8 @@ crashAt faultQr stage =
   _ = H.assertTrue ((new == old) == (stage == "before")) "HEAD after death {stage} publication";
   t = tree root new;
   want = if stage == "before" then "old" else "new";
-  _ = H.assertTrue (objectOf root (jStr "a" t) "blob" == utf8 want) "tree after death {stage} publication";
-  _ = cmdOk root ["history"];
+  _ = H.assertTrue (objectOf root (jStr "a" t) "blob" == utf8 want) "tree after death {stage} publication" >>
+      cmdOk root ["history"];
   if stage == "before" then (_ = cmdOk root ["commit", "retry"]; Unit) else Unit.
 
 stageCrash faultQr =

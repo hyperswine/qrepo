@@ -242,7 +242,7 @@ verifyObj repo oid kind =
   prefix = unwrap (Utf8.encode "{kind}\n");
   plen = Bytes.len prefix;
   hdr = unwrap (Bytes.slice 0 plen raw);
-  _ = H.assertTrue (hdr == prefix) "object {oid} missing '{kind}' header";
+  H.assertTrue (hdr == prefix) "object {oid} missing '{kind}' header" >>
   unwrap (Bytes.slice plen (Bytes.len raw - plen) raw).
 
 checkSafePath : String -> Unit | pure.
@@ -339,10 +339,10 @@ runCycle root server alice bob loopStartUs totalSeconds totalCycles st i =
   conflict = (i % 4 == 0);
   a1 = { alice = i, bob = a0.bob, shared = if conflict then i * 2 else a0.shared };
   b1 = { alice = b0.alice, bob = i, shared = if conflict then i * 2 + 1 else b0.shared };
-  _ = writeState alice a1;
-  _ = writeState bob b1;
-  _ = writeNow "{alice}/alice.txt" "Alice iteration {i}\n";
-  _ = writeNow "{bob}/bob.txt" "Bob iteration {i}\n";
+  _ = writeState alice a1 >>
+      writeState bob b1 >>
+      writeNow "{alice}/alice.txt" "Alice iteration {i}\n" >>
+      writeNow "{bob}/bob.txt" "Bob iteration {i}\n";
   _ = if i > 1 then H.rmFile "{alice}/round-{pad2 (i - 1)}.txt" else Unit;
   _ = writeNow "{alice}/round-{pad2 i}.txt" "created in round {i}\n";
 
@@ -390,17 +390,17 @@ runCycle root server alice bob loopStartUs totalSeconds totalCycles st i =
   _ = H.assertTrue (H.head alice == H.head bob and H.head bob == H.head server) "all heads converged in cycle {i}";
   sa = readState alice;
   sb = readState bob;
-  _ = H.assertTrue (stateEq sa sb and sa.alice == i and sa.bob == i) "state converged in cycle {i}";
-  _ = H.assertTrue (readNow "{alice}/bob.txt" == readNow "{bob}/bob.txt") "bob.txt matches in cycle {i}";
-  _ = H.assertTrue (readNow "{alice}/alice.txt" == readNow "{bob}/alice.txt") "alice.txt matches in cycle {i}";
+  _ = H.assertTrue (stateEq sa sb and sa.alice == i and sa.bob == i) "state converged in cycle {i}" >>
+      H.assertTrue (readNow "{alice}/bob.txt" == readNow "{bob}/bob.txt") "bob.txt matches in cycle {i}" >>
+      H.assertTrue (readNow "{alice}/alice.txt" == readNow "{bob}/alice.txt") "alice.txt matches in cycle {i}";
 
   st9 = if i % 3 == 0 then (
     uncommitted = "{alice}/uncommitted.txt";
     _ = writeNow uncommitted "keep this edit";
     beforeAlice = H.head alice;
     (dirtyOut, stD) = callQr st8 "alice" alice ["pull"] False;
-    _ = H.assertTrue (String.contains "dirty" dirtyOut and H.head alice == beforeAlice and readNow uncommitted == "keep this edit") "dirty pull refusal in cycle {i}";
-    _ = H.rmFile uncommitted;
+    _ = H.assertTrue (String.contains "dirty" dirtyOut and H.head alice == beforeAlice and readNow uncommitted == "keep this edit") "dirty pull refusal in cycle {i}" >>
+        H.rmFile uncommitted;
     cD = stD.counts;
     withCounts stD {
       stalePushRefusals = cD.stalePushRefusals,
@@ -431,8 +431,8 @@ runCycle root server alice bob loopStartUs totalSeconds totalCycles st i =
     ("state", stateToJson sa),
     ("counts", countsToJson st12.counts)
   ]);
-  _ = print cycleLine;
-  _ = writeNow "{root}/commands.jsonl" (strJoin "\n" (revList st12.events) + "\n");
+  _ = print cycleLine >>
+      writeNow "{root}/commands.jsonl" (strJoin "\n" (revList st12.events) + "\n");
 
   targetUs = loopStartUs + (totalSeconds * 1000000 * i) / totalCycles;
   remUs = targetUs - H.nowUs Unit;
@@ -471,8 +471,8 @@ runExperiment cfg =
   (srvCommits, srvSeen) = auditRepo server False;
   (aliCommits, aliSeen) = auditRepo alice True;
   (bobCommits, bobSeen) = auditRepo bob True;
-  _ = H.assertTrue (strListEq srvCommits aliCommits and strListEq aliCommits bobCommits) "reachable commits match across server, alice, bob";
-  _ = H.assertTrue (strListEq srvSeen aliSeen and strListEq aliSeen bobSeen) "reachable objects match across server, alice, bob";
+  _ = H.assertTrue (strListEq srvCommits aliCommits and strListEq aliCommits bobCommits) "reachable commits match across server, alice, bob" >>
+      H.assertTrue (strListEq srvSeen aliSeen and strListEq aliSeen bobSeen) "reachable objects match across server, alice, bob";
 
   durationS = round2 (F64.ofInt (H.nowUs Unit - loopStartUs) / 1000000.0);
   resultJson = J.render (J.JObj [
@@ -490,8 +490,8 @@ runExperiment cfg =
     ("working_trees_match", J.JBool True),
     ("timings", buildTimingsJson stFinal.timings)
   ]);
-  _ = writeNow "{root}/commands.jsonl" (strJoin "\n" (revList stFinal.events) + "\n");
-  _ = writeNow "{root}/RESULTS.json" (resultJson + "\n");
+  _ = writeNow "{root}/commands.jsonl" (strJoin "\n" (revList stFinal.events) + "\n") >>
+      writeNow "{root}/RESULTS.json" (resultJson + "\n");
   _ = if cfg.stopServer then stopServerPid pid else Unit;
   print resultJson.
 
