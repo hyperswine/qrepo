@@ -244,3 +244,7 @@ The release binary contains no enabled fault-injection environment switch.
 
 See `docs/2026-09-29-PERFORMANCE.md` for local measurements and remaining scaling limits, and
 `docs/2026-09-29-REMOTE.md` for the remote protocol, commands, recovery behavior, and experiment.
+
+## Scripting
+
+Scripts around this project (build, test, release and other tooling) are written in [Sol](https://github.com/hyperswine/fprisc), the scripting language of the FP-RISC toolchain, and run with `sol script.sol`. Write new scripts in Sol only: no new Bash or Python scripts.
