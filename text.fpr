@@ -173,7 +173,8 @@ editsGo side who ms i j acc = case ms of
       editsGo side who rest (mi + 1) (mj + 1) (if mi > i or mj > j then Edit i mi who (slice side j mj) :: acc else acc)).
 # by start, then end (an insertion before what starts where it is), then side
 # (Ord.thenBy takes the tie-breaker first: thenBy second first)
-byPlace = Ord.thenBy (Ord.by sideOf Ord.int) (Ord.thenBy (Ord.by endOf Ord.int) (Ord.by startOf Ord.int)).
+compareField key a b = Ord.int (key a) (key b).
+byPlace = Ord.thenBy (compareField sideOf) (Ord.thenBy (compareField endOf) (compareField startOf)).
 clusters es = case es of [] -> [] | x :: rest -> clusterGo rest [x] (endOf x) [].
 clusterGo : (es : List Edit | measure es) -> List Edit -> Int -> List (List Edit) -> List (List Edit) .
 clusterGo es cur e acc = case es of

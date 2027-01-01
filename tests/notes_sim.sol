@@ -276,7 +276,7 @@ writeResults st status why =
   writeNow "{st.work}/RESULTS.json" (doc + "\n").
 
 # Keep the expensive simulation report on the failure path.
-failIf st condition why = if condition then failSim st why else Unit.
+failIf st condition why = if condition then failSim st (why Unit) else Unit.
 
 failSim : SimState -> String -> a | effect IO.
 failSim st why =
@@ -333,7 +333,7 @@ doCommit st root msg =
   snap = readSnap root;
   st2 = addCheckpoint st1 cid snap True;
   (stOut, st3) = qrCall st2 root ["status"] True "";
-  _ = failIf st3 (not (String.startsWith "clean" stOut)) "{devLabel st3 root}: not clean right after commit";
+  failIf st3 (not (String.startsWith "clean" stOut)) (fn _ -> "{devLabel st3 root}: not clean right after commit");
   (cid, bump st3 "commits").
 
 doPush : SimState -> String -> SimState | coeffect H.QrBin | effect H.Process, IO.
@@ -358,7 +358,7 @@ converge st =
   (_, st2) = doPull st1 st.devB;
   ha = headOf st2.devA;
   hb = headOf st2.devB;
-  _ = failIf st2 (ha != hb) "heads differ after sync: {ha} vs {hb}";
+  failIf st2 (ha != hb) (fn _ -> "heads differ after sync: {ha} vs {hb}");
   expectSnap st2 st2.devB (readSnap st2.devA) "converge" >>
   bump st2 "converged".
 
@@ -489,7 +489,7 @@ undoDeleteUncommitted st root =
   before = readSnap root;
   _ = H.rmFile "{root}/{f}";
   (stOut, st2) = qrCall st1 root ["status"] True "";
-  _ = failIf st2 (not (String.contains "D {f}" stOut)) "a deleted file is not reported";
+  failIf st2 (not (String.contains "D {f}" stOut)) (fn _ -> "a deleted file is not reported");
   (_, st3) = qrCall st2 root ["restore", "HEAD", f] True "";
   expectSnap st3 root before "undo an uncommitted delete" >>
   bump st3 "undo:uncommitted-delete".
@@ -556,7 +556,7 @@ discardPileOfEdits st root =
 
   _ = expectSnap st5 root before "discard a pile of edits";
   (stOut, st6) = qrCall st5 root ["status"] True "";
-  _ = failIf st6 (not (String.startsWith "clean" stOut)) "not clean after discarding";
+  failIf st6 (not (String.startsWith "clean" stOut)) (fn _ -> "not clean after discarding");
   bump st6 "undo:discard-edits".
 
 rollBackSeveral : SimState -> String -> SimState | coeffect H.QrBin | effect H.Process, IO.
@@ -606,7 +606,7 @@ restoreOnOtherDevice st =
       (_, st3) = doCommit st2 st2.devA "delete {f} on A";
       st4 = doPush st3 st2.devA;
       (_, st5) = doPull st4 st2.devB;
-      _ = failIf st5 (H.fileExists "{st2.devB}/{f}") "a delete did not reach the other device";
+      _ = failIf st5 (H.fileExists "{st2.devB}/{f}") (fn _ -> "a delete did not reach the other device");
       (_, st6) = qrCall st5 st2.devB ["restore", keep, f] True "";
       _ = expectSnap st6 st2.devB before "restore on the other device";
       (_, st7) = doCommit st6 st2.devB "B brings back {f}";
@@ -644,7 +644,7 @@ sameFileConflict st =
   _ = writeLines st4.devB f (listSet ls i mineB);
   (syncOut, st5) = qrCall st4 st4.devB ["sync", "--json"] False "";
   r = parseJson "sync conflict" (trimToJsonEnd syncOut);
-  _ = failIf st5 (jStr "state" r != "conflict") "a same-line edit did not conflict: {syncOut}";
+  failIf st5 (jStr "state" r != "conflict") (fn _ -> "a same-line edit did not conflict: {syncOut}");
   hunk = (jArr "hunks" ((jArr "conflicts" r) ! 0)) ! 0;
   oursText = jStrList (jArr "text" (jGet "ours" hunk));
   theirsText = jStrList (jArr "text" (jGet "theirs" hunk));
@@ -694,7 +694,7 @@ sameFileMerge st =
   st6 = addMine st5 (jStr "committed" r);
   st7 = addCheckpoint st6 (jStr "head" r) (readSnap st6.devB) True;
   want = strJoin "\n" (listSet ls i edited + [added]) + "\n";
-  _ = failIf st7 (readNow "{st7.devB}/{f}" != want) "merge of {f} missing edits";
+  failIf st7 (readNow "{st7.devB}/{f}" != want) (fn _ -> "merge of {f} missing edits");
   (_, st8) = doPull st7 st7.devA;
   expectSnap st8 st8.devA (readSnap st8.devB) "after an automatic merge" >>
   bump st8 "same-file-merges".
@@ -715,11 +715,11 @@ bothAppendRules st =
   _ = writeLines st4.devB f (ls + [lb]);
   (syncOut, st5) = qrCall st4 st4.devB ["sync", "--json"] True "";
   r = parseJson "both-append merge" syncOut;
-  _ = failIf st5 (jStr "state" r != "synced") "two appends did not merge under rules: {syncOut}";
+  failIf st5 (jStr "state" r != "synced") (fn _ -> "two appends did not merge under rules: {syncOut}");
   st6 = addMine st5 (jStr "committed" r);
   st7 = addCheckpoint st6 (jStr "head" r) (readSnap st6.devB) True;
   want = strJoin "\n" (ls + [la, lb]) + "\n";
-  _ = failIf st7 (readNow "{st7.devB}/{f}" != want) "appends in wrong order";
+  failIf st7 (readNow "{st7.devB}/{f}" != want) (fn _ -> "appends in wrong order");
   (_, st8) = doPull st7 st7.devA;
   expectSnap st8 st8.devA (readSnap st8.devB) "after merged appends" >>
   bump st8 "append-merges".
@@ -734,7 +734,7 @@ otherFileOnB st =
   (_, st6) = doCommit st5 st5.devB "B todo";
   (_, st7) = qrCall st6 st6.devB ["push"] False "";
   (pullOut, st8) = doPull st7 st7.devB;
-  _ = failIf st8 (not (String.contains "merged remote" pullOut)) "different-file edit did not merge: {pullOut}";
+  failIf st8 (not (String.contains "merged remote" pullOut)) (fn _ -> "different-file edit did not merge: {pullOut}");
   st9 = addCheckpoint st8 (headOf st8.devB) (readSnap st8.devB) True;
   st10 = doPush st9 st9.devB;
   st11 = converge st10;

@@ -1705,44 +1705,35 @@ dispatch root ["restore", rev, path, "--force"] = restore root rev path True.
 dispatch root ["ignore", rule] = ignore root rule.
 dispatch _ _ = usage Unit.
 
-# The POSIX advisory repository lock as a linear token: lock hands back a
-# Locked for the root, and only unlock consumes it, so every path that takes
-# the lock must release it or the program does not compile.  (A path that
-# fails the program owes nothing: exit releases the lock.)
-Locked 1 = Type (Locked String).
-Lock 1 = Type (Taken Locked | Refused String).
-lock root initFlag = case Qfs.begin root initFlag of
-    Err why -> Refused why
-  | Ok _ -> Taken (Locked root).
-unlock : Locked -> Unit.
-unlock held = Locked _ = held; Qfs.end Unit.
-locked root initFlag = case lock root initFlag of
-    Refused why -> Program.fail 1 why
-  | Taken held -> held.
+# Intent: scope the advisory lock to one operation. The operation only
+# receives the root, so it cannot retain the lock or skip the release.
+# Keep the acquisition token linear on both 0.24 and development compilers
+# (they disagree on the spelling of user-defined linear types).
+locked : String -> Int -> Vector 1 String .
+locked root initFlag = case Qfs.begin root initFlag of
+    Err why -> Program.fail 1 why
+  | Ok _ -> Vector.Lin.fromList [root].
 
-# The server checks the repository under the lock, then releases it and keeps
-# the root open: each request's worker takes the lock for itself.
-checkServed held = Locked root = held;
-  _ = check (field "format" (parse (get root "config.json")) == J.Integer 2) "unsupported repository format";
-  Locked root.
+unlock : Vector 1 String -> Unit .
+unlock token = _ = Vector.Lin.free token; Qfs.end Unit.
 
+withLock root initFlag action =
+  (dir, token) = Vector.Lin.get 0 (locked root initFlag);
+  _ = action dir;
+  unlock token.
+
+# Release before listening. Each worker acquires its own advisory lock.
 runServer root address port =
-  checked = checkServed (locked root 0);
-  _ = unlock checked;
+  _ = withLock root 0 (fn dir ->
+    check (field "format" (parse (get dir "config.json")) == J.Integer 2) "unsupported repository format");
   _ = listenOn root address (portOf port);
   0.
-
-# A command runs under the lock and releases it as the process ends.
-runLocked held args = Locked root = held;
-  _ = run root args;
-  Locked root.
 
 start root ["serve", port] = runServer root "127.0.0.1" port.
 start root ["serve", port, "--address", address] = runServer root address port.
 start root args =
   initFlag = case args of ["init"] -> 1 | "clone" :: _ -> 1 | _ -> 0;
-  done = runLocked (locked root initFlag) args;
-  _ = unlock done;
+  _ = withLock root initFlag (fn dir -> run dir args);
   0.
 
 main = case Program.args Unit of
